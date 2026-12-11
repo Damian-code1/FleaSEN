@@ -291,6 +291,16 @@ class SettingsView(QWidget):
         )
         self._debug_logging.toggled.connect(self._on_debug_logging_changed)
 
+        self._tunnel_only = self._toggle(
+            card,
+            'Modo túnel: no interceptar nada',
+            'FleaSEN reenvía todo sin tocarlo y sin aplicar reemplazos; '
+            'si el juego carga bien así, el problema está en la interceptación',
+        )
+        self._tunnel_only.toggled.connect(
+            lambda value: self._store('tunnel_only_mode', value, restart=True)
+        )
+
         row = QHBoxLayout()
         row.setSpacing(8)
         report = QPushButton('Guardar informe de diagnóstico')
@@ -366,6 +376,7 @@ class SettingsView(QWidget):
             self._cdn_connections.setValue(config.max_cdn_connections)
             self._passthrough.setChecked(config.wire_preserving_passthrough)
             self._debug_logging.setChecked(config.debug_logging)
+            self._tunnel_only.setChecked(config.tunnel_only_mode)
         finally:
             self._loading = previous
 

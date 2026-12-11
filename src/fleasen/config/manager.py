@@ -57,6 +57,7 @@ DEFAULT_SETTINGS: Final[dict[str, Any]] = {
     'max_cdn_connections': 32,
     # Diagnostics
     'debug_logging': False,
+    'tunnel_only_mode': False,
     # Bumped when a stored value has to be migrated, never edited by hand.
     'settings_version': SETTINGS_VERSION,
 }
@@ -366,6 +367,14 @@ class ConfigManager:
     @upstream_transport_mode.setter
     def upstream_transport_mode(self, value: str) -> None:
         self._set('upstream_transport_mode', str(value))
+
+    @property
+    def tunnel_only_mode(self) -> bool:
+        return bool(self._get('tunnel_only_mode'))
+
+    @tunnel_only_mode.setter
+    def tunnel_only_mode(self, value: bool) -> None:
+        self._set('tunnel_only_mode', bool(value))
 
     @property
     def debug_logging(self) -> bool:

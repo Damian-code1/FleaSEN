@@ -91,6 +91,10 @@ _LONG_LIVED_PHASES = frozenset({'tunnel_open'})
 # endpoint is Roblox actually asking for.
 _TRAFFIC_SAMPLE_LIMIT = 12
 
+# How many idle sessions per host are explained in full before the count in
+# the health line speaks for itself.
+_IDLE_SESSION_LOG_LIMIT = 3
+
 _STALL_SWEEP_SECONDS = 5.0
 _HEALTH_REPORT_SECONDS = 30.0
 _UPSTREAM_RESPONSE_TIMEOUT = 45.0
@@ -516,6 +520,7 @@ class ReplacerProxy:
         upstream_mode: str | UpstreamMode = UpstreamMode.AUTO,
         system_http_proxy: HttpProxyConfig | None = None,
         wire_preserving_passthrough: bool = False,
+        tunnel_only: bool = False,
         explicit_proxy: bool = True,
         intercept_hosts: Iterable[str] | None = None,
         max_assetdelivery_connections: int = 16,
@@ -538,6 +543,7 @@ class ReplacerProxy:
         self._sni_diagnostics_seen: set[str] = set()
         self._fallback_diagnostics_seen: set[tuple[str, str]] = set()
         self._wire_preserving_passthrough = bool(wire_preserving_passthrough)
+        self._tunnel_only = bool(tunnel_only)
         self._explicit_proxy = bool(explicit_proxy)
         self._intercept_hosts: frozenset[str] = (
             frozenset(intercept_hosts) if intercept_hosts is not None else INTERCEPT_HOSTS
@@ -574,6 +580,8 @@ class ReplacerProxy:
         self._mitm_aborts: dict[str, int] = {}
         self._mitm_bypassed: set[str] = set()
         self._traffic_samples: dict[str, int] = {}
+        self._idle_sessions: dict[str, int] = {}
+        self._host_connects: dict[str, int] = {}
 
         self._local_tls_max_version = PROXY_TLS_MAX_VERSION
         self._host_ssl_ctxs: dict[str, ssl.SSLContext] = {}
@@ -634,15 +642,42 @@ class ReplacerProxy:
             except Exception as exc:
                 log_buffer.log('TLS', f'MITM bypass callback failed: {exc}')
 
+    def _note_idle_session(self, host: str) -> None:
+        """Record a session that was accepted and then used for nothing.
+
+        Roblox completing the local handshake means it trusts the FleaSEN
+        certificate: a client that does not trust it fails the handshake
+        instead. A trusted session that closes without one byte of HTTP is a
+        different refusal - the client checked something else about the
+        connection after the handshake and gave up on it.
+        """
+        from ..utils import log_buffer
+
+        idle = self._idle_sessions.get(host, 0) + 1
+        self._idle_sessions[host] = idle
+        if idle <= _IDLE_SESSION_LOG_LIMIT:
+            log_buffer.log(
+                'TLS',
+                f'{host}: session #{idle} was accepted and closed without a request. '
+                f'Roblox trusts the certificate and still refuses to use the connection',
+            )
+        tracer.set_health(self.mitm_report())
+
     def mitm_report(self) -> dict[str, dict[str, int | bool]]:
         """Return per-host interception counters, for diagnostics."""
-        hosts = set(self._mitm_connects) | set(self._mitm_sessions) | set(self._mitm_aborts)
+        hosts = (
+            set(self._mitm_connects)
+            | set(self._mitm_sessions)
+            | set(self._mitm_aborts)
+            | set(self._idle_sessions)
+        )
         return {
             host: {
                 'connects': self._mitm_connects.get(host, 0),
                 'sessions': self._mitm_sessions.get(host, 0),
                 'aborts': self._mitm_aborts.get(host, 0),
-                'bypassed': host in self._mitm_bypassed,
+                'idle_sessions': self._idle_sessions.get(host, 0),
+                'bypassed': host in self._mitm_bypassed or self._tunnel_only,
             }
             for host in sorted(hosts)
         }
@@ -804,6 +839,7 @@ class ReplacerProxy:
                         'Health',
                         f'{host}: connects={values["connects"]} '
                         f'sessions={values["sessions"]} aborts={values["aborts"]} '
+                        f'idle={values["idle_sessions"]} '
                         f'bypassed={"yes" if values["bypassed"] else "no"}',
                     )
                 log_buffer.log('Health', f'Live connections: {live or "none"}')
@@ -1077,6 +1113,15 @@ class ReplacerProxy:
             return
 
         trace = tracer.begin(host, port)
+        host_connects = self._host_connects.get(host, 0) + 1
+        self._host_connects[host] = host_connects
+        if host_connects == 1:
+            log_buffer.log('Hosts', f'First CONNECT to {host}:{port}')
+
+        if self._tunnel_only:
+            trace.step('tunnel', 'tunnel-only mode: nothing is intercepted')
+            await self._tunnel_explicit_proxy_connection(reader, writer, host, port, trace)
+            return
 
         if not (port == 443 and host in self._intercept_hosts):
             trace.step('tunnel', 'host is not intercepted')
@@ -1134,6 +1179,7 @@ class ReplacerProxy:
             first_tls_request = await asyncio.wait_for(_read_headers_raw(reader), timeout=15.0)
         except TimeoutError:
             trace.finish('no HTTP request within 15s of the handshake')
+            self._note_idle_session(host)
             log_buffer.log(
                 'Proxy',
                 f'{trace.label} completed the TLS handshake but sent no request in 15s; '
@@ -1143,6 +1189,7 @@ class ReplacerProxy:
             return
         if first_tls_request is None:
             trace.finish('client closed before sending a request')
+            self._note_idle_session(host)
             writer.close()
             return
 

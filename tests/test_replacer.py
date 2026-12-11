@@ -166,7 +166,7 @@ def test_reset_clears_the_counters(replacer: AssetReplacer) -> None:
 # Interception health
 
 
-def _bare_proxy() -> Any:
+def _bare_proxy(*, tunnel_only: bool = False) -> Any:
     """Return a proxy instance with only the interception-health state set."""
     import ssl
 
@@ -176,7 +176,9 @@ def _bare_proxy() -> Any:
     proxy._mitm_connects = {}
     proxy._mitm_sessions = {}
     proxy._mitm_aborts = {}
+    proxy._idle_sessions = {}
     proxy._mitm_bypassed = set()
+    proxy._tunnel_only = tunnel_only
     proxy._on_upstream_connect_failure = None
     proxy._local_tls_max_version = server.PROXY_TLS_MAX_VERSION
     proxy._server_ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -217,5 +219,27 @@ def test_the_health_report_counts_sessions_and_aborts() -> None:
         'connects': 4,
         'sessions': 3,
         'aborts': 0,
+        'idle_sessions': 0,
         'bypassed': False,
     }
+
+
+def test_an_idle_session_is_counted_apart_from_a_refused_one() -> None:
+    """A trusted handshake that carries no request is not a certificate problem."""
+    proxy = _bare_proxy()
+    host = 'assetdelivery.roblox.com'
+
+    proxy._note_idle_session(host)
+    proxy._note_idle_session(host)
+    report = proxy.mitm_report()
+
+    assert report[host]['idle_sessions'] == 2
+    assert report[host]['aborts'] == 0
+    assert report[host]['bypassed'] is False
+
+
+def test_tunnel_only_mode_reports_every_host_as_bypassed() -> None:
+    proxy = _bare_proxy(tunnel_only=True)
+    proxy._note_idle_session('fts.rbxcdn.com')
+
+    assert proxy.mitm_report()['fts.rbxcdn.com']['bypassed'] is True

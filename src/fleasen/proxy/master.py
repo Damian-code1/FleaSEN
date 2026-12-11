@@ -1846,6 +1846,13 @@ class ProxyMaster:
         _log_system_proxy_info(windows_proxy_info, system_http_proxy)
 
         tracer.set_enabled(self.config_manager.debug_logging)
+        tunnel_only = self.config_manager.tunnel_only_mode
+        if tunnel_only:
+            log_buffer.log(
+                'ProxyDiag',
+                'Tunnel-only mode: every host is forwarded untouched and no replacement '
+                'is applied. Use it to tell a FleaSEN problem from a Roblox one.',
+            )
         upstream_mode = self.config_manager.upstream_transport_mode
         asset_limit = self.config_manager.max_assetdelivery_connections
         cdn_limit = self.config_manager.max_cdn_connections
@@ -1866,6 +1873,7 @@ class ProxyMaster:
             upstream_mode=upstream_mode,
             system_http_proxy=system_http_proxy,
             wire_preserving_passthrough=self.config_manager.wire_preserving_passthrough,
+            tunnel_only=tunnel_only,
             explicit_proxy=True,
             intercept_hosts=active_hosts,
             max_assetdelivery_connections=asset_limit,

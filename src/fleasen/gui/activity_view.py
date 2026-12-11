@@ -255,7 +255,8 @@ class ActivityView(QWidget):
             line = (
                 f'{short}: {values.get("connects", 0)} conexiones · '
                 f'{values.get("sessions", 0)} sesiones · '
-                f'{values.get("aborts", 0)} rechazos'
+                f'{values.get("aborts", 0)} rechazos · '
+                f'{values.get("idle_sessions", 0)} sin usar'
             )
             if values.get('bypassed'):
                 line += ' · SIN INTERCEPTAR'
