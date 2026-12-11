@@ -161,3 +161,61 @@ def test_reset_clears_the_counters(replacer: AssetReplacer) -> None:
     assert replacer.applied_count == 0
     assert replacer.removed_count == 0
     assert replacer.recent_activity() == []
+
+
+# Interception health
+
+
+def _bare_proxy() -> Any:
+    """Return a proxy instance with only the interception-health state set."""
+    import ssl
+
+    from fleasen.proxy import server
+
+    proxy = server.ReplacerProxy.__new__(server.ReplacerProxy)
+    proxy._mitm_connects = {}
+    proxy._mitm_sessions = {}
+    proxy._mitm_aborts = {}
+    proxy._mitm_bypassed = set()
+    proxy._on_upstream_connect_failure = None
+    proxy._local_tls_max_version = server.PROXY_TLS_MAX_VERSION
+    proxy._server_ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    proxy._host_ssl_ctxs = {}
+    return proxy
+
+
+def test_refused_handshakes_first_lower_the_tls_ceiling() -> None:
+    from fleasen.proxy import server
+
+    proxy = _bare_proxy()
+    host = 'assetdelivery.roblox.com'
+    for _ in range(server._MITM_ABORT_LIMIT):
+        proxy._note_mitm_abort(host, 'reset')
+
+    assert proxy._local_tls_max_version == server.PROXY_TLS_FALLBACK_VERSION
+    assert host not in proxy._mitm_bypassed
+    assert proxy._mitm_aborts[host] == 0
+
+
+def test_a_host_is_tunnelled_once_both_tls_profiles_fail() -> None:
+    from fleasen.proxy import server
+
+    proxy = _bare_proxy()
+    host = 'assetdelivery.roblox.com'
+    for _ in range(server._MITM_ABORT_LIMIT * 2):
+        proxy._note_mitm_abort(host, 'reset')
+
+    assert host in proxy._mitm_bypassed
+    assert proxy.mitm_report()[host]['bypassed'] is True
+
+
+def test_the_health_report_counts_sessions_and_aborts() -> None:
+    proxy = _bare_proxy()
+    proxy._mitm_connects['fts.rbxcdn.com'] = 4
+    proxy._mitm_sessions['fts.rbxcdn.com'] = 3
+    assert proxy.mitm_report()['fts.rbxcdn.com'] == {
+        'connects': 4,
+        'sessions': 3,
+        'aborts': 0,
+        'bypassed': False,
+    }

@@ -51,6 +51,7 @@ __all__ = [
     'ASSET_DELIVERY_HOST',
     'CDN_HOSTS',
     'INTERCEPT_HOSTS',
+    'PROXY_TLS_FALLBACK_VERSION',
     'PROXY_TLS_MAX_VERSION',
     'ReplacerProxy',
 ]
@@ -65,7 +66,19 @@ UPSTREAM_ENDPOINT_REFRESH_RETRY_TIMEOUT = 3.0
 # Temporary Windows compatibility cap for the TLS endpoint Roblox talks to
 # locally. The upstream client context stays unrestricted; this only isolates
 # the local interception handshake from Windows/OpenSSL middlebox failures.
-PROXY_TLS_MAX_VERSION = ssl.TLSVersion.TLSv1_2
+# The local listener negotiates up to TLS 1.3. Roblox builds that require
+# 1.3 reset the connection against a 1.2-capped server, which looks exactly
+# like a certificate refusal; a client that only speaks 1.2 still negotiates
+# 1.2 here, and the proxy steps the cap down on its own if the handshake
+# keeps failing.
+PROXY_TLS_MAX_VERSION = ssl.TLSVersion.TLSv1_3
+PROXY_TLS_FALLBACK_VERSION = ssl.TLSVersion.TLSv1_2
+
+# How many refused local handshakes a host gets before it is tunnelled
+# untouched, and how much CONNECT logging each host produces.
+_MITM_ABORT_LIMIT = 3
+_MITM_LOG_FIRST = 3
+_MITM_LOG_EVERY = 25
 
 _ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
 _GZIP_MAGIC = b'\x1f\x8b'
@@ -520,6 +533,13 @@ class ReplacerProxy:
         self._upstream_mode = normalize_upstream_mode(upstream_mode)
         self._connector = self._build_connector()
 
+        # MITM health per intercepted host, so a client that refuses the
+        # local certificate is visible in the log instead of silent.
+        self._mitm_connects: dict[str, int] = {}
+        self._mitm_sessions: dict[str, int] = {}
+        self._mitm_aborts: dict[str, int] = {}
+        self._mitm_bypassed: set[str] = set()
+
         self._local_tls_max_version = PROXY_TLS_MAX_VERSION
         self._host_ssl_ctxs: dict[str, ssl.SSLContext] = {}
         for host, (cert_path, key_path) in host_certs.items():
@@ -533,6 +553,63 @@ class ReplacerProxy:
         default_cert_path, default_key_path = default_cert
         self._server_ssl_ctx = self._server_context(default_cert_path, default_key_path)
         self._server_ssl_ctx.set_servername_callback(self._sni_callback)
+
+    def _note_mitm_abort(self, host: str, reason: str) -> None:
+        """Record a refused local handshake and bypass the host if it persists.
+
+        Roblox dropping the local TLS handshake means it will not accept the
+        FleaSEN certificate for *host*. Interception of that host is given up
+        after a few tries so the game keeps loading its assets instead of
+        showing nothing at all.
+        """
+        from ..utils import log_buffer
+
+        aborts = self._mitm_aborts.get(host, 0) + 1
+        self._mitm_aborts[host] = aborts
+        log_buffer.log(
+            'TLS',
+            f'Roblox dropped the local handshake for {host} ({aborts}/{_MITM_ABORT_LIMIT}): '
+            f'{reason}',
+        )
+        if aborts < _MITM_ABORT_LIMIT or host in self._mitm_bypassed:
+            return
+
+        if self._local_tls_max_version != PROXY_TLS_FALLBACK_VERSION:
+            # Give the other TLS profile a full set of tries before giving up
+            # on the host: some builds want 1.3, older ones only accept 1.2.
+            self.set_local_tls_max_version(PROXY_TLS_FALLBACK_VERSION)
+            self._mitm_aborts[host] = 0
+            log_buffer.log(
+                'TLS',
+                f'Lowering the local TLS ceiling to '
+                f'{PROXY_TLS_FALLBACK_VERSION.name} and retrying {host}',
+            )
+            return
+        self._mitm_bypassed.add(host)
+        log_buffer.log(
+            'TLS',
+            f'Giving up interception of {host} for this session and tunnelling it untouched. '
+            f'Replacements will not apply. Check that the FleaSEN CA is inside the '
+            f'ssl/cacert.pem of the Roblox build that is actually running.',
+        )
+        if self._on_upstream_connect_failure is not None:
+            try:
+                self._on_upstream_connect_failure(host, 'client_rejected_local_certificate')
+            except Exception as exc:
+                log_buffer.log('TLS', f'MITM bypass callback failed: {exc}')
+
+    def mitm_report(self) -> dict[str, dict[str, int | bool]]:
+        """Return per-host interception counters, for diagnostics."""
+        hosts = set(self._mitm_connects) | set(self._mitm_sessions) | set(self._mitm_aborts)
+        return {
+            host: {
+                'connects': self._mitm_connects.get(host, 0),
+                'sessions': self._mitm_sessions.get(host, 0),
+                'aborts': self._mitm_aborts.get(host, 0),
+                'bypassed': host in self._mitm_bypassed,
+            }
+            for host in sorted(hosts)
+        }
 
     def _server_context(self, cert_path: Path, key_path: Path) -> ssl.SSLContext:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -909,21 +986,35 @@ class ReplacerProxy:
             await self._tunnel_explicit_proxy_connection(reader, writer, host, port)
             return
 
+        connects = self._mitm_connects.get(host, 0) + 1
+        self._mitm_connects[host] = connects
+        if connects <= _MITM_LOG_FIRST or connects % _MITM_LOG_EVERY == 0:
+            log_buffer.log('TLS', f'CONNECT #{connects} from Roblox for {host}')
+
+        if host in self._mitm_bypassed:
+            await self._tunnel_explicit_proxy_connection(reader, writer, host, port)
+            return
+
         writer.write(b'HTTP/1.1 200 Connection Established\r\nProxy-Agent: FleaSEN\r\n\r\n')
         await writer.drain()
 
         try:
             await writer.start_tls(self._server_ssl_ctx, ssl_handshake_timeout=15.0)
         except (ConnectionResetError, BrokenPipeError) as exc:
-            log_buffer.log('TLS', f'TLS upgrade connection closed for {host}: {exc}')
+            self._note_mitm_abort(host, f'the client closed the connection ({exc or "reset"})')
             return
         except OSError as exc:
-            log_buffer.log('TLS', f'TLS upgrade socket error for {host}: {exc!r}')
+            self._note_mitm_abort(host, f'socket error {exc!r}')
             return
         except Exception as exc:
-            log_buffer.log('Proxy', f'TLS upgrade failed for {host}: {exc}')
+            self._note_mitm_abort(host, f'{type(exc).__name__}: {exc}')
             writer.close()
             return
+
+        sessions = self._mitm_sessions.get(host, 0) + 1
+        self._mitm_sessions[host] = sessions
+        if sessions == 1:
+            log_buffer.log('TLS', f'MITM session established with Roblox for {host}')
 
         try:
             first_tls_request = await asyncio.wait_for(_read_headers_raw(reader), timeout=15.0)
