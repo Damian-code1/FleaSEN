@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 __all__ = ['AssetReplacer', 'ReplacementEvent', 'normalize_asset_id']
 
 _ACTIVITY_LIMIT: Final = 200
+# A batch request arriving at all is the single most useful fact in a failed
+# run, so the first few are logged even when no rule matches them.
+_BATCH_LOG_FIRST: Final = 3
+_BATCH_LOG_EVERY: Final = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +71,7 @@ class AssetReplacer:
         self._listeners: list[Callable[[ReplacementEvent], None]] = []
         self._applied = 0
         self._removed = 0
+        self._batches = 0
         self._seen_generation = config_manager.replacements_generation
 
     # Activity
@@ -106,6 +111,7 @@ class AssetReplacer:
             self._activity.clear()
             self._applied = 0
             self._removed = 0
+            self._batches = 0
             self._seen_generation = self.config_manager.replacements_generation
         if reason and had_activity:
             log_buffer.log('Replacer', f'Cleared replacement activity ({reason})')
@@ -152,16 +158,37 @@ class AssetReplacer:
         """
         if not body:
             return body
+
+        with self._lock:
+            self._batches += 1
+            batch = self._batches
+        announce = batch <= _BATCH_LOG_FIRST or batch % _BATCH_LOG_EVERY == 0
+
         replacements, removals = self.current_rules()
         if not replacements and not removals:
+            if announce:
+                log_buffer.log(
+                    'Replacer',
+                    f'Batch #{batch} arrived ({len(body)} bytes) with no rules in effect; '
+                    f'forwarded untouched',
+                )
             return body
 
         try:
             data: Any = json.loads(body)
         except ValueError:
+            log_buffer.log('Replacer', f'Batch #{batch} is not valid JSON; forwarded untouched')
             return body
         if not isinstance(data, list):
+            log_buffer.log('Replacer', f'Batch #{batch} is not a JSON array; forwarded untouched')
             return body
+
+        if announce:
+            log_buffer.log(
+                'Replacer',
+                f'Batch #{batch} arrived with {format_count(len(data), "asset")}; '
+                f'{len(replacements)} replacements and {len(removals)} removals in effect',
+            )
 
         kept, dropped = self._apply_removals(data, removals)
         swapped = self._apply_replacements(kept, replacements)

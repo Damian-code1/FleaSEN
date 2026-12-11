@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QTableWidget,
@@ -23,11 +24,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..diagnostics import save_report
+from ..proxy.trace import tracer
 from ..utils import log_buffer, open_folder
 from ..utils.paths import LOGS_DIR
 from .glass import Card, heading, muted
 
 if TYPE_CHECKING:
+    from ..config import ConfigManager
     from ..proxy.replacer import AssetReplacer, ReplacementEvent
 
 __all__ = ['ActivityView']
@@ -49,9 +53,15 @@ class _EventBridge(QObject):
 class ActivityView(QWidget):
     """Show what the proxy has swapped and what it logged."""
 
-    def __init__(self, replacer: AssetReplacer, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        replacer: AssetReplacer,
+        config: ConfigManager | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self._replacer = replacer
+        self._config = config
         self._log_index = 0
 
         layout = QVBoxLayout(self)
@@ -109,6 +119,10 @@ class ActivityView(QWidget):
         row.addWidget(reset)
 
         card.body.addLayout(row)
+
+        self._health_label = muted('Sin conexiones todavia.')
+        self._health_label.setWordWrap(True)
+        card.add(self._health_label)
         return card
 
     def _build_feed_card(self) -> QWidget:
@@ -167,6 +181,14 @@ class ActivityView(QWidget):
         folder.clicked.connect(lambda: open_folder(LOGS_DIR))
         header.addWidget(folder)
 
+        report = QPushButton('Guardar informe')
+        report.setToolTip(
+            'Escribe un informe con ajustes, certificados y el estado de cada conexión'
+        )
+        report.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        report.clicked.connect(self._save_report)
+        header.addWidget(report)
+
         card.body.addLayout(header)
 
         self._log_view = QPlainTextEdit()
@@ -218,7 +240,47 @@ class ActivityView(QWidget):
         needle = self._log_filter.text().strip().casefold()
         return not needle or needle in line.casefold()
 
+    def _refresh_health(self) -> None:
+        """Show what the proxy is seeing right now, per intercepted host."""
+        health = tracer.health()
+        if not health:
+            self._health_label.setText(
+                'Sin conexiones todavia. Enciende el proxy y entra a un juego.'
+            )
+            return
+
+        parts: list[str] = []
+        for host, values in sorted(health.items()):
+            short = host.split('.')[0]
+            line = (
+                f'{short}: {values.get("connects", 0)} conexiones · '
+                f'{values.get("sessions", 0)} sesiones · '
+                f'{values.get("aborts", 0)} rechazos'
+            )
+            if values.get('bypassed'):
+                line += ' · SIN INTERCEPTAR'
+            parts.append(line)
+
+        phases = tracer.live_phases()
+        live = ', '.join(f'{key.split("/")[-1]} {count}' for key, count in sorted(phases.items()))
+        self._health_label.setText('   |   '.join(parts) + f'   |   en curso: {live or "nada"}')
+
+    def _save_report(self) -> None:
+        try:
+            target = save_report(self._config)
+        except OSError as exc:
+            QMessageBox.warning(self, 'Informe de diagnóstico', f'No se pudo escribir: {exc}')
+            return
+        open_folder(target.parent)
+        QMessageBox.information(
+            self,
+            'Informe de diagnóstico',
+            f'Guardado en:\n{target}\n\nAdjunta ese archivo para que se pueda leer '
+            'qué pasó conexión por conexión.',
+        )
+
     def _drain_log(self) -> None:
+        self._refresh_health()
         entries = log_buffer.get_since(self._log_index)
         if not entries:
             return

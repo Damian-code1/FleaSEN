@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
     from pathlib import Path
 
-__all__ = ['DEFAULT_SETTINGS', 'ConfigManager', 'ReplacementRule']
+__all__ = ['DEFAULT_SETTINGS', 'SETTINGS_VERSION', 'ConfigManager', 'ReplacementRule']
 
 _INVALID_FILENAME_CHARS: Final = frozenset('\\/:*?"<>|')
 
@@ -23,6 +23,10 @@ _INVALID_FILENAME_CHARS: Final = frozenset('\\/:*?"<>|')
 MIN_ASSET_ID: Final = 100
 
 DEFAULT_PROFILE_NAME: Final = 'Default'
+
+# 2: byte-exact response passthrough became the default, because rebuilding
+# response framing is what a corrupt texture looks like from inside Roblox.
+SETTINGS_VERSION: Final = 2
 
 DEFAULT_SETTINGS: Final[dict[str, Any]] = {
     # Interception
@@ -48,9 +52,13 @@ DEFAULT_SETTINGS: Final[dict[str, Any]] = {
     'enabled_profiles': [DEFAULT_PROFILE_NAME],
     # Advanced transport settings
     'upstream_transport_mode': 'auto',
-    'wire_preserving_passthrough': False,
+    'wire_preserving_passthrough': True,
     'max_assetdelivery_connections': 16,
     'max_cdn_connections': 32,
+    # Diagnostics
+    'debug_logging': False,
+    # Bumped when a stored value has to be migrated, never edited by hand.
+    'settings_version': SETTINGS_VERSION,
 }
 
 
@@ -188,7 +196,23 @@ class ConfigManager:
             for key, value in stored.items():
                 if key in settings:
                     settings[key] = value
+            self._migrate(settings, stored)
         return settings
+
+    @staticmethod
+    def _migrate(settings: dict[str, Any], stored: dict[str, Any]) -> None:
+        """Bring a settings file written by an older build up to date.
+
+        Only values whose default changed for a reason are rewritten, and only
+        once: a setting the user has since chosen themselves is written back by
+        :meth:`save` with the current version and is never touched again.
+        """
+        version = stored.get('settings_version')
+        if not isinstance(version, int) or isinstance(version, bool):
+            version = 1
+        if version < 2:
+            settings['wire_preserving_passthrough'] = True
+        settings['settings_version'] = SETTINGS_VERSION
 
     def save(self) -> None:
         """Persist the settings file."""
@@ -342,6 +366,14 @@ class ConfigManager:
     @upstream_transport_mode.setter
     def upstream_transport_mode(self, value: str) -> None:
         self._set('upstream_transport_mode', str(value))
+
+    @property
+    def debug_logging(self) -> bool:
+        return bool(self._get('debug_logging'))
+
+    @debug_logging.setter
+    def debug_logging(self, value: bool) -> None:
+        self._set('debug_logging', bool(value))
 
     @property
     def wire_preserving_passthrough(self) -> bool:

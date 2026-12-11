@@ -164,7 +164,7 @@ class Dashboard(GlassWindow):
 
     def _build_pages(self) -> None:
         self.replacer_view = ReplacerView(self._config)
-        self.activity_view = ActivityView(self._replacer)
+        self.activity_view = ActivityView(self._replacer, self._config)
         self.settings_view = SettingsView(self._config)
         self.about_view = AboutView()
 

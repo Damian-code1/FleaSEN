@@ -64,6 +64,7 @@ from .server import (
     PROXY_TLS_MAX_VERSION,
     ReplacerProxy,
 )
+from .trace import tracer
 from .upstream import UpstreamEndpoint
 from .windows_proxy import detect_windows_proxy, detected_http_proxy
 
@@ -74,7 +75,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ['ProxyMaster', 'check_and_patch_running_roblox_ca']
+__all__ = ['ProxyMaster', 'check_and_patch_running_roblox_ca', 'describe_roblox_ca_state']
 
 _WINDOWS_PROACTOR_ACCEPT_WINERROR: Final = 10014
 _DNS_FALLBACK_SERVERS: Final = ('8.8.8.8', '1.1.1.1', '1.0.0.1')
@@ -1150,6 +1151,25 @@ def _upsert_fleasen_ca_in_cacert(ca_file: Path, ca_pem: str) -> tuple[bool, int,
             _restore_cacert_read_only(ca_file)
 
 
+def describe_roblox_ca_state() -> list[dict[str, Any]]:
+    """Return the FleaSEN CA state of every Roblox bundle found on disk.
+
+    Used by the diagnostic report: a Roblox install whose ``cacert.pem`` is
+    missing the current CA refuses the local certificate, which otherwise only
+    shows up as a dropped handshake.
+    """
+    ca_cert_path = _current_proxy_ca_dir() / 'ca.crt'
+    try:
+        ca_pem = get_ca_pem(ca_cert_path)
+    except OSError as exc:
+        return [{'path': str(ca_cert_path), 'error': f'CA not readable: {exc}'}]
+
+    return [
+        _describe_cacert_state(roblox_dir / 'ssl' / 'cacert.pem', ca_pem)
+        for roblox_dir in _find_roblox_dirs(include_studio=True)
+    ]
+
+
 def _install_ca_into_roblox(ca_pem: str, *, include_studio: bool = False) -> tuple[bool, dict]:
     """Ensure every Roblox ``ssl/cacert.pem`` holds exactly one current FleaSEN CA."""
     started = time.perf_counter()
@@ -1825,6 +1845,7 @@ class ProxyMaster:
         system_http_proxy = detected_http_proxy(windows_proxy_info)
         _log_system_proxy_info(windows_proxy_info, system_http_proxy)
 
+        tracer.set_enabled(self.config_manager.debug_logging)
         upstream_mode = self.config_manager.upstream_transport_mode
         asset_limit = self.config_manager.max_assetdelivery_connections
         cdn_limit = self.config_manager.max_cdn_connections

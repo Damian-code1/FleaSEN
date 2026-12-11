@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -184,3 +185,41 @@ def test_unusable_stored_rules_are_dropped(config: ConfigManager) -> None:
     )
     rules = config.get_rules(DEFAULT_PROFILE_NAME)
     assert [rule.target_id for rule in rules] == [111111]
+
+
+def test_an_old_settings_file_is_migrated_to_byte_exact_passthrough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleasen.config import SETTINGS_VERSION, manager as manager_module
+
+    config_file = tmp_path / 'settings.json'
+    config_file.write_text(
+        json.dumps({'wire_preserving_passthrough': False, 'accent': 'lime'}),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(manager_module, 'CONFIG_FILE', config_file)
+    monkeypatch.setattr(manager_module, 'CONFIG_DIR', tmp_path)
+    monkeypatch.setattr(manager_module, 'PROFILES_DIR', tmp_path / 'profiles')
+
+    migrated = manager_module.ConfigManager()
+    assert migrated.wire_preserving_passthrough is True
+    assert migrated.accent == 'lime'
+    assert migrated.settings['settings_version'] == SETTINGS_VERSION
+
+
+def test_a_current_settings_file_keeps_the_stored_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleasen.config import SETTINGS_VERSION, manager as manager_module
+
+    config_file = tmp_path / 'settings.json'
+    config_file.write_text(
+        json.dumps({'wire_preserving_passthrough': False, 'settings_version': SETTINGS_VERSION}),
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(manager_module, 'CONFIG_FILE', config_file)
+    monkeypatch.setattr(manager_module, 'CONFIG_DIR', tmp_path)
+    monkeypatch.setattr(manager_module, 'PROFILES_DIR', tmp_path / 'profiles')
+
+    kept = manager_module.ConfigManager()
+    assert kept.wire_preserving_passthrough is False

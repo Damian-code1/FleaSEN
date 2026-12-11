@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .trace import tracer
 from .upstream import (
     AutoConnector,
     BaseUpstreamConnector,
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from .replacer import AssetReplacer
+    from .trace import ConnectionTrace
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,20 @@ PROXY_TLS_FALLBACK_VERSION = ssl.TLSVersion.TLSv1_2
 # untouched, and how much CONNECT logging each host produces.
 _MITM_ABORT_LIMIT = 3
 _MITM_LOG_FIRST = 3
+
+# How often the watchdog looks for connections that stopped moving, and how
+# long an upstream gets to send response headers before the wait is reported.
+# A tunnelled connection stays open on purpose, so it is never "stuck".
+_LONG_LIVED_PHASES = frozenset({'tunnel_open'})
+
+# How many requests and responses per host are logged whatever the settings
+# say. Without this the log cannot answer the first question of all: which
+# endpoint is Roblox actually asking for.
+_TRAFFIC_SAMPLE_LIMIT = 12
+
+_STALL_SWEEP_SECONDS = 5.0
+_HEALTH_REPORT_SECONDS = 30.0
+_UPSTREAM_RESPONSE_TIMEOUT = 45.0
 _MITM_LOG_EVERY = 25
 
 _ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
@@ -264,6 +280,23 @@ def _make_local_response(status_code: int = 204, body: bytes = b'') -> bytes:
             + body
         )
     return base + b'Content-Length: 0\r\nConnection: keep-alive\r\n\r\n'
+
+
+def _describe_tls(writer: asyncio.StreamWriter) -> str:
+    """Return the negotiated protocol, cipher and ALPN of a TLS stream."""
+    ssl_object = writer.get_extra_info('ssl_object')
+    if ssl_object is None:
+        return 'no TLS information'
+    cipher = ssl_object.cipher()
+    alpn = ssl_object.selected_alpn_protocol()
+    sni = getattr(ssl_object, 'server_hostname', None)
+    parts = [ssl_object.version() or 'unknown version']
+    if cipher:
+        parts.append(cipher[0])
+    parts.append(f'alpn={alpn or "none"}')
+    if sni:
+        parts.append(f'sni={sni}')
+    return ' '.join(parts)
 
 
 async def _read_headers_raw(reader: asyncio.StreamReader) -> RawHeaders | None:
@@ -499,6 +532,7 @@ class ReplacerProxy:
         self._upstream_endpoints = normalize_endpoints(upstream_endpoints or {})
         self._server: asyncio.Server | None = None
         self._servers: list[asyncio.Server] = []
+        self._watchdog: asyncio.Task[None] | None = None
         self._listening_loopbacks: set[str] = set()
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='fleasen')
         self._sni_diagnostics_seen: set[str] = set()
@@ -539,6 +573,7 @@ class ReplacerProxy:
         self._mitm_sessions: dict[str, int] = {}
         self._mitm_aborts: dict[str, int] = {}
         self._mitm_bypassed: set[str] = set()
+        self._traffic_samples: dict[str, int] = {}
 
         self._local_tls_max_version = PROXY_TLS_MAX_VERSION
         self._host_ssl_ctxs: dict[str, ssl.SSLContext] = {}
@@ -566,6 +601,7 @@ class ReplacerProxy:
 
         aborts = self._mitm_aborts.get(host, 0) + 1
         self._mitm_aborts[host] = aborts
+        tracer.set_health(self.mitm_report())
         log_buffer.log(
             'TLS',
             f'Roblox dropped the local handshake for {host} ({aborts}/{_MITM_ABORT_LIMIT}): '
@@ -727,6 +763,55 @@ class ReplacerProxy:
             self._listening_loopbacks.add('::1')
             logger.info('FleaSEN proxy listening on [::1]:%d (%s)', self.port, mode)
 
+        tracer.reset()
+        self._watchdog = asyncio.create_task(self._watch_connections())
+
+    async def _watch_connections(self) -> None:
+        """Report connections that stopped moving, and interception health.
+
+        A proxied connection can die without raising: the client opens the
+        tunnel and never sends a ClientHello, or the upstream accepts the
+        request and never answers. Both leave the log completely silent, which
+        is what made the black-texture report impossible to read. This loop
+        turns that silence into a line naming the host, the phase and the age.
+        """
+        from ..utils import log_buffer
+
+        last_health = 0.0
+        try:
+            while True:
+                await asyncio.sleep(_STALL_SWEEP_SECONDS)
+                for trace in tracer.stalled():
+                    if trace.phase in _LONG_LIVED_PHASES:
+                        continue
+                    log_buffer.log(
+                        'Stall',
+                        f'{trace.label} stuck in {trace.phase} for '
+                        f'{trace.stuck_for:.0f}s (age {trace.age:.0f}s, '
+                        f'requests={trace.requests})',
+                    )
+
+                now = time.monotonic()
+                report = self.mitm_report()
+                tracer.set_health(report)
+                if not report or now - last_health < _HEALTH_REPORT_SECONDS:
+                    continue
+                last_health = now
+                phases = tracer.live_phases()
+                live = ', '.join(f'{key}={count}' for key, count in sorted(phases.items()))
+                for host, values in sorted(report.items()):
+                    log_buffer.log(
+                        'Health',
+                        f'{host}: connects={values["connects"]} '
+                        f'sessions={values["sessions"]} aborts={values["aborts"]} '
+                        f'bypassed={"yes" if values["bypassed"] else "no"}',
+                    )
+                log_buffer.log('Health', f'Live connections: {live or "none"}')
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log_buffer.log('Stall', f'Connection watchdog stopped: {type(exc).__name__}: {exc}')
+
     async def serve_forever(self) -> None:
         """Serve until every listener is closed."""
         if not self._servers:
@@ -735,6 +820,15 @@ class ReplacerProxy:
 
     async def stop(self) -> None:
         """Close the listeners and the worker pool."""
+        watchdog = self._watchdog
+        self._watchdog = None
+        if watchdog is not None:
+            watchdog.cancel()
+            try:
+                await watchdog
+            except asyncio.CancelledError, Exception:
+                pass
+
         servers = list(self._servers)
         if self._server is not None and self._server not in servers:
             servers.append(self._server)
@@ -982,55 +1076,88 @@ class ReplacerProxy:
                 writer.close()
             return
 
+        trace = tracer.begin(host, port)
+
         if not (port == 443 and host in self._intercept_hosts):
-            await self._tunnel_explicit_proxy_connection(reader, writer, host, port)
+            trace.step('tunnel', 'host is not intercepted')
+            await self._tunnel_explicit_proxy_connection(reader, writer, host, port, trace)
             return
 
         connects = self._mitm_connects.get(host, 0) + 1
         self._mitm_connects[host] = connects
+        trace.step('connect', f'CONNECT #{connects}')
         if connects <= _MITM_LOG_FIRST or connects % _MITM_LOG_EVERY == 0:
             log_buffer.log('TLS', f'CONNECT #{connects} from Roblox for {host}')
 
         if host in self._mitm_bypassed:
-            await self._tunnel_explicit_proxy_connection(reader, writer, host, port)
+            trace.step('tunnel', 'host bypassed after refused handshakes')
+            await self._tunnel_explicit_proxy_connection(reader, writer, host, port, trace)
             return
 
         writer.write(b'HTTP/1.1 200 Connection Established\r\nProxy-Agent: FleaSEN\r\n\r\n')
         await writer.drain()
 
+        trace.step('handshake', 'waiting for the client hello')
         try:
             await writer.start_tls(self._server_ssl_ctx, ssl_handshake_timeout=15.0)
         except (ConnectionResetError, BrokenPipeError) as exc:
             self._note_mitm_abort(host, f'the client closed the connection ({exc or "reset"})')
+            trace.finish('client closed the connection during the handshake')
             return
         except OSError as exc:
             self._note_mitm_abort(host, f'socket error {exc!r}')
+            trace.finish(f'handshake socket error {exc!r}')
             return
+        except asyncio.CancelledError:
+            # CancelledError is not an Exception, so it used to leave no trace
+            # at all: a connection would simply vanish from the log.
+            trace.finish('handshake cancelled')
+            log_buffer.log('TLS', f'Local handshake cancelled for {host}')
+            raise
         except Exception as exc:
             self._note_mitm_abort(host, f'{type(exc).__name__}: {exc}')
+            trace.finish(f'handshake failed: {type(exc).__name__}: {exc}')
             writer.close()
             return
 
         sessions = self._mitm_sessions.get(host, 0) + 1
         self._mitm_sessions[host] = sessions
-        if sessions == 1:
-            log_buffer.log('TLS', f'MITM session established with Roblox for {host}')
+        details = _describe_tls(writer)
+        trace.step('tls', details)
+        if sessions <= _MITM_LOG_FIRST or sessions % _MITM_LOG_EVERY == 0:
+            log_buffer.log(
+                'TLS', f'MITM session #{sessions} established with Roblox for {host} ({details})'
+            )
 
+        trace.step('wait_request', 'handshake done, waiting for the HTTP request')
         try:
             first_tls_request = await asyncio.wait_for(_read_headers_raw(reader), timeout=15.0)
         except TimeoutError:
+            trace.finish('no HTTP request within 15s of the handshake')
+            log_buffer.log(
+                'Proxy',
+                f'{trace.label} completed the TLS handshake but sent no request in 15s; '
+                f'Roblox opened the tunnel and left it idle',
+            )
             writer.close()
             return
         if first_tls_request is None:
+            trace.finish('client closed before sending a request')
             writer.close()
             return
 
         try:
-            await self._http_session(first_tls_request, reader, writer, host)
+            await self._http_session(first_tls_request, reader, writer, host, trace)
         except ConnectionResetError, BrokenPipeError, asyncio.IncompleteReadError:
-            pass
+            trace.finish('client disconnected mid-session')
+        except asyncio.CancelledError:
+            trace.finish('session cancelled')
+            raise
         except Exception as exc:
+            trace.finish(f'session error: {type(exc).__name__}: {exc}')
             log_buffer.log('Proxy', f'Session error for {host}: {exc}')
+        else:
+            trace.finish('session finished normally')
         finally:
             try:
                 writer.close()
@@ -1043,11 +1170,16 @@ class ReplacerProxy:
         client_writer: asyncio.StreamWriter,
         host: str,
         port: int,
+        trace: ConnectionTrace | None = None,
     ) -> None:
         from ..utils import log_buffer
 
+        if trace is not None:
+            trace.step('tunnel_connect', f'opening a plain tunnel to {host}:{port}')
         result = await _open_explicit_proxy_tunnel(host, port)
         if result.writer is None or result.reader is None:
+            if trace is not None:
+                trace.finish(f'tunnel failed: {result.error or "unknown error"}')
             log_buffer.log(
                 'Proxy',
                 f'Tunnel failed for {host}:{port}: {result.error or "unknown error"}',
@@ -1063,12 +1195,16 @@ class ReplacerProxy:
 
         upstream_reader = result.reader
         upstream_writer = result.writer
+        if trace is not None:
+            trace.step('tunnel_open', f'connected to {result.endpoint or host}')
         client_writer.write(b'HTTP/1.1 200 Connection Established\r\nProxy-Agent: FleaSEN\r\n\r\n')
         try:
             await client_writer.drain()
         except ConnectionResetError, BrokenPipeError, asyncio.IncompleteReadError, OSError:
             # Roblox can close a CONNECT socket while the response is in
             # flight during a failed launch: a client disconnect, not a crash.
+            if trace is not None:
+                trace.finish('client closed the tunnel before it opened')
             upstream_writer.close()
             client_writer.close()
             return
@@ -1095,6 +1231,8 @@ class ReplacerProxy:
                 pipe(upstream_reader, client_writer),
             )
         finally:
+            if trace is not None:
+                trace.finish('tunnel closed')
             for tunnel_writer in (upstream_writer, client_writer):
                 try:
                     tunnel_writer.close()
@@ -1107,8 +1245,13 @@ class ReplacerProxy:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         host: str,
+        trace: ConnectionTrace | None = None,
     ) -> None:
         from ..utils import log_buffer
+
+        def step(phase: str, detail: str = '') -> None:
+            if trace is not None:
+                trace.step(phase, detail)
 
         pending_req: RawHeaders | None = first_req
         up_reader: asyncio.StreamReader | None = None
@@ -1121,11 +1264,16 @@ class ReplacerProxy:
             if up_reader is not None and up_writer is not None and not up_writer.is_closing():
                 return up_writer
 
+            step('upstream_connect', f'opening TLS to {host}')
             connect_result = await self._connect_upstream(host)
             up_reader = connect_result.reader
             up_writer = connect_result.writer
 
             if up_reader is not None and up_writer is not None:
+                step(
+                    'upstream_ready',
+                    f'{connect_result.method} via {connect_result.endpoint or host}',
+                )
                 if (
                     connect_result.method != UpstreamMode.DIRECT_IP.value
                     and connect_result.prior_errors
@@ -1141,6 +1289,7 @@ class ReplacerProxy:
                 return up_writer
 
             failure_text = connect_result.error or 'no targets attempted'
+            step('upstream_failed', failure_text[:200])
             log_buffer.log(
                 'Proxy',
                 f'Upstream connect failed for {host}{path_for_log[:180]}; tried {failure_text}',
@@ -1177,6 +1326,7 @@ class ReplacerProxy:
                     req_raw = result
 
                 req_first, req_headers = req_raw.first_line, req_raw.headers
+                step('request_headers', req_first.decode('ascii', errors='replace')[:160])
                 # payload is dechunked; wire preserves the original framing.
                 req_body = await _read_body_wire(reader, req_headers)
                 req_body_raw = req_body.payload
@@ -1184,17 +1334,40 @@ class ReplacerProxy:
                 parts = req_first.split(b' ', 2)
                 path = parts[1].decode('ascii', errors='replace') if len(parts) > 1 else '/'
                 is_batch = host == ASSET_DELIVERY_HOST and _BATCH_PATH in req_first
+                method = parts[0].decode('ascii', errors='replace') if parts else '?'
+                if trace is not None:
+                    trace.requests += 1
+                    trace.step(
+                        'request',
+                        f'{method} {path[:160]} body={len(req_body_raw)}B'
+                        + (' [batch]' if is_batch else ''),
+                    )
+
+                sampled = self._traffic_samples.get(host, 0) + 1
+                self._traffic_samples[host] = sampled
+                sample = sampled <= _TRAFFIC_SAMPLE_LIMIT
+                if sample:
+                    log_buffer.log(
+                        'Traffic',
+                        f'{host} <- {method} {path[:200]} body={len(req_body_raw)}B'
+                        + (' [batch]' if is_batch else ''),
+                    )
 
                 if is_batch:
                     # Decompress to read and rewrite, then send uncompressed:
                     # Roblox's libcurl accepts either form for a request body.
                     req_body_plain = _decompress_body(req_body_raw, req_headers)
                     req_body_modified = self.replacer.process_batch_request(req_body_plain)
+                    step(
+                        'batch_rewritten',
+                        f'in={len(req_body_plain)}B out={len(req_body_modified)}B',
+                    )
                     if _is_empty_json_array(req_body_modified) and not _is_empty_json_array(
                         req_body_plain
                     ):
                         # Every asset in this batch was removed: answering
                         # locally keeps Roblox from downloading them anyway.
+                        step('batch_emptied', 'every asset in the batch was removed')
                         writer.write(_make_local_response(200, b'[]'))
                         await writer.drain()
                         if not _keep_alive(req_first, req_headers):
@@ -1224,14 +1397,63 @@ class ReplacerProxy:
 
                 if up_reader is None:
                     break
-                resp_raw = await _read_headers_raw(up_reader)
+                step('await_response', f'{host}{path[:160]}')
+                try:
+                    resp_raw = await asyncio.wait_for(
+                        _read_headers_raw(up_reader), timeout=_UPSTREAM_RESPONSE_TIMEOUT
+                    )
+                except TimeoutError:
+                    step(
+                        'upstream_timeout',
+                        f'no response headers in {_UPSTREAM_RESPONSE_TIMEOUT:.0f}s',
+                    )
+                    log_buffer.log(
+                        'Proxy',
+                        f'Upstream {host}{path[:160]} sent no response headers in '
+                        f'{_UPSTREAM_RESPONSE_TIMEOUT:.0f}s; closing the session',
+                    )
+                    break
                 if resp_raw is None:
+                    step('upstream_closed', 'upstream closed without a response')
                     break
                 resp_first, resp_headers = resp_raw.first_line, resp_raw.headers
                 resp_body = await _read_body_wire(up_reader, resp_headers)
                 resp_body_raw = resp_body.payload
 
                 status_code = _parse_status_code(resp_first)
+                step('response', f'{status_code} body={len(resp_body_raw)}B')
+                declared = resp_headers.get(b'content-length')
+                transfer = resp_headers.get(b'transfer-encoding', b'').decode(
+                    'ascii', errors='replace'
+                )
+                if sample:
+                    content_type = resp_headers.get(b'content-type', b'').decode(
+                        'ascii', errors='replace'
+                    )
+                    encoding = resp_headers.get(b'content-encoding', b'').decode(
+                        'ascii', errors='replace'
+                    )
+                    log_buffer.log(
+                        'Traffic',
+                        f'{host} -> {status_code} {path[:120]} '
+                        f'type={content_type or "none"} '
+                        f'encoding={encoding or "none"} '
+                        f'declared={declared.decode("ascii", "replace") if declared else "none"} '
+                        f'te={transfer or "none"} forwarded={len(resp_body_raw)}B '
+                        f'passthrough={"on" if self._wire_preserving_passthrough else "off"}',
+                    )
+                if declared is not None and not transfer:
+                    try:
+                        expected = int(declared)
+                    except ValueError:
+                        expected = -1
+                    if expected >= 0 and expected != len(resp_body_raw):
+                        log_buffer.log(
+                            'Proxy',
+                            f'Body length mismatch from {host}{path[:120]}: '
+                            f'content-length={expected} but {len(resp_body_raw)} bytes were '
+                            f'read; Roblox will see a truncated asset',
+                        )
                 if status_code >= 400:
                     content_type = resp_headers.get(b'content-type', b'').decode(
                         'ascii', errors='replace'
@@ -1258,7 +1480,9 @@ class ReplacerProxy:
                 if not _keep_alive(req_first, req_headers) or not _keep_alive(
                     resp_first, resp_headers
                 ):
+                    step('close', 'keep-alive not requested')
                     break
+                step('idle', 'keep-alive, waiting for the next request')
         finally:
             if up_writer is not None:
                 try:

@@ -21,6 +21,8 @@ from PyQt6.QtWidgets import (
 )
 
 from ..config import DEFAULT_SETTINGS
+from ..diagnostics import save_report
+from ..proxy.trace import tracer
 from ..utils import CONFIG_DIR, delete_cache, log_buffer, open_folder
 from ..utils.autostart import is_autostart_enabled, set_autostart
 from .glass import Card, heading, muted
@@ -74,6 +76,7 @@ class SettingsView(QWidget):
         self._build_appearance()
         self._build_shell()
         self._build_advanced()
+        self._build_diagnostics()
         self._build_maintenance()
         self._body.addStretch(1)
 
@@ -268,11 +271,42 @@ class SettingsView(QWidget):
 
         self._passthrough = self._toggle(
             card,
-            'Reenviar las respuestas sin tocarlas',
-            'Copia cabeceras y troceado tal cual; más compatible y algo más lento',
+            'Reenviar las respuestas sin tocarlas (recomendado)',
+            'Copia cabeceras y troceado byte a byte; apágalo sólo para depurar',
         )
         self._passthrough.toggled.connect(
             lambda value: self._store('wire_preserving_passthrough', value, restart=True)
+        )
+
+    def _build_diagnostics(self) -> None:
+        card = self._section(
+            'Diagnóstico',
+            'Para cuando Roblox no carga: deja por escrito qué hace cada conexión.',
+        )
+
+        self._debug_logging = self._toggle(
+            card,
+            'Registro detallado de cada conexión',
+            'Escribe cada fase de cada conexión en el registro; déjalo apagado en el día a día',
+        )
+        self._debug_logging.toggled.connect(self._on_debug_logging_changed)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        report = QPushButton('Guardar informe de diagnóstico')
+        report.setToolTip('Ajustes, certificados de Roblox, conexiones en vivo y el registro')
+        report.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        report.clicked.connect(self._save_report)
+        row.addWidget(report)
+        row.addStretch(1)
+        card.body.addLayout(row)
+
+        card.add(
+            muted(
+                'El informe se guarda junto al registro. Adjúntalo tal cual: dice si el '
+                'certificado está dentro del Roblox que se ejecuta y en qué fase se '
+                'queda cada conexión.'
+            )
         )
 
     def _build_maintenance(self) -> None:
@@ -331,6 +365,7 @@ class SettingsView(QWidget):
             self._asset_connections.setValue(config.max_assetdelivery_connections)
             self._cdn_connections.setValue(config.max_cdn_connections)
             self._passthrough.setChecked(config.wire_preserving_passthrough)
+            self._debug_logging.setChecked(config.debug_logging)
         finally:
             self._loading = previous
 
@@ -369,6 +404,25 @@ class SettingsView(QWidget):
         if isinstance(key, str):
             self._config.upstream_transport_mode = key
             self.proxy_restart_needed.emit()
+
+    def _on_debug_logging_changed(self, value: bool) -> None:
+        if self._loading:
+            return
+        self._config.debug_logging = value
+        tracer.set_enabled(value)
+
+    def _save_report(self) -> None:
+        try:
+            target = save_report(self._config)
+        except OSError as exc:
+            QMessageBox.warning(self, 'Informe de diagnóstico', f'No se pudo escribir: {exc}')
+            return
+        open_folder(target.parent)
+        QMessageBox.information(
+            self,
+            'Informe de diagnóstico',
+            f'Guardado en:\n{target}',
+        )
 
     def _on_run_on_boot_changed(self, value: bool) -> None:
         if self._loading:
@@ -415,6 +469,7 @@ class SettingsView(QWidget):
                 continue
             setattr(self._config, key, value)
         set_autostart(False)
+        tracer.set_enabled(self._config.debug_logging)
         self.reload()
         self.appearance_changed.emit()
         self.proxy_restart_needed.emit()

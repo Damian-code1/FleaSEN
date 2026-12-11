@@ -5,6 +5,7 @@ from __future__ import annotations
 from .manager import (
     DEFAULT_PROFILE_NAME,
     DEFAULT_SETTINGS,
+    SETTINGS_VERSION,
     ConfigManager,
     ReplacementRule,
     is_valid_profile_name,
@@ -15,6 +16,7 @@ from .manager import (
 __all__ = [
     'DEFAULT_PROFILE_NAME',
     'DEFAULT_SETTINGS',
+    'SETTINGS_VERSION',
     'ConfigManager',
     'ReplacementRule',
     'is_valid_profile_name',
