@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -23,13 +22,18 @@ from ..config import DEFAULT_SETTINGS
 from ..diagnostics import save_report
 from ..utils import CONFIG_DIR, delete_cache, log_buffer, open_folder
 from ..utils.autostart import is_autostart_enabled, set_autostart
-from .glass import Card, heading, muted
+from . import icons
+from .glass import Card, Divider, FlowLayout, Switch, faint, muted
 from .theme import ACCENTS
 
 if TYPE_CHECKING:
     from ..config import ConfigManager
 
 __all__ = ['SettingsView']
+
+_NARROW_FROM: Final = 560
+_LABEL_WIDE: Final = 180
+_LABEL_NARROW: Final = 110
 
 
 class SettingsView(QWidget):
@@ -41,6 +45,9 @@ class SettingsView(QWidget):
         super().__init__(parent)
         self._config = config
         self._loading = True
+        self._narrow = False
+        self._cards: list[Card] = []
+        self._row_labels: list[QLabel] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -64,7 +71,7 @@ class SettingsView(QWidget):
         body.setStyleSheet('QWidget#ScrollBody { background: transparent; }')
         self._body = QVBoxLayout(body)
         self._body.setContentsMargins(0, 0, 8, 0)
-        self._body.setSpacing(14)
+        self._body.setSpacing(12)
         scroll.setWidget(body)
 
         self._build_roblox()
@@ -79,31 +86,51 @@ class SettingsView(QWidget):
 
     # Helpers
 
-    def _section(self, title: str, description: str) -> Card:
+    def _section(self, title: str, description: str, glyph: str) -> Card:
         card = Card()
-        card.add(heading(title, sub=True))
-        card.add(muted(description))
+        card.header(title, description, glyph=glyph)
+        card.add(Divider())
         self._body.addWidget(card)
+        self._cards.append(card)
         return card
 
-    def _toggle(self, card: Card, text: str, tooltip: str) -> QCheckBox:
-        box = QCheckBox(text)
+    @staticmethod
+    def _toggle(card: Card, text: str, tooltip: str) -> Switch:
+        box = Switch(text)
         box.setToolTip(tooltip)
         card.add(box)
         return box
 
-    @staticmethod
-    def _labelled(card: Card, text: str, widget: QWidget, hint: str = '') -> None:
+    def _labelled(self, card: Card, text: str, widget: QWidget, hint: str = '') -> None:
         row = QHBoxLayout()
         row.setSpacing(10)
         label = QLabel(text)
-        label.setMinimumWidth(190)
+        label.setMinimumWidth(_LABEL_WIDE)
+        self._row_labels.append(label)
         row.addWidget(label)
-        row.addWidget(widget)
+        row.addWidget(widget, 1)
         if hint:
             row.addWidget(muted(hint), 1)
-        else:
-            row.addStretch(1)
+        card.body.addLayout(row)
+
+    def _slider_row(
+        self,
+        card: Card,
+        text: str,
+        slider: QSlider,
+        value_label: QLabel,
+    ) -> None:
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        label = QLabel(text)
+        label.setMinimumWidth(_LABEL_WIDE)
+        self._row_labels.append(label)
+        row.addWidget(label)
+        slider.setMinimumWidth(130)
+        row.addWidget(slider, 1)
+        value_label.setMinimumWidth(42)
+        value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(value_label)
         card.body.addLayout(row)
 
     # Sections
@@ -113,6 +140,7 @@ class SettingsView(QWidget):
             'Roblox',
             'FleaSEN escribe los reemplazos dentro de la caché del cliente, '
             'así que Roblox tiene que estar cerrado al aplicarlos.',
+            'database',
         )
 
         self._close_roblox_on_exit = self._toggle(
@@ -125,14 +153,18 @@ class SettingsView(QWidget):
         )
 
         card.add(
-            muted(
+            faint(
                 'Vaciar la caché borra los reemplazos escritos: después de hacerlo hay que '
                 'volver a entrar al juego con el objeto puesto y aplicar otra vez.'
             )
         )
 
     def _build_appearance(self) -> None:
-        card = self._section('Aspecto', 'Color, transparencia y movimiento de la ventana.')
+        card = self._section(
+            'Aspecto',
+            'Color, transparencia, fondo y movimiento de la ventana.',
+            'layers',
+        )
 
         self._accent = QComboBox()
         for accent in ACCENTS:
@@ -142,19 +174,19 @@ class SettingsView(QWidget):
 
         self._opacity = QSlider(Qt.Orientation.Horizontal)
         self._opacity.setRange(35, 100)
-        self._opacity.setMinimumWidth(220)
         self._opacity_value = QLabel('')
         self._opacity_value.setObjectName('Muted')
         self._opacity.valueChanged.connect(self._on_opacity_changed)
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        opacity_label = QLabel('Opacidad del cristal')
-        opacity_label.setMinimumWidth(190)
-        row.addWidget(opacity_label)
-        row.addWidget(self._opacity)
-        row.addWidget(self._opacity_value)
-        row.addStretch(1)
-        card.body.addLayout(row)
+        self._slider_row(card, 'Opacidad del cristal', self._opacity, self._opacity_value)
+
+        self._dim = QSlider(Qt.Orientation.Horizontal)
+        self._dim.setRange(0, 100)
+        self._dim_value = QLabel('68%')
+        self._dim_value.setObjectName('Muted')
+        self._dim.valueChanged.connect(self._on_dim_changed)
+        self._slider_row(card, 'Oscurecer el fondo', self._dim, self._dim_value)
+
+        card.add(Divider())
 
         self._glass_blur = self._toggle(
             card,
@@ -179,29 +211,21 @@ class SettingsView(QWidget):
         )
         self._snow.toggled.connect(lambda value: self._store_appearance('snow_enabled', value))
 
-        self._dim = QSlider(Qt.Orientation.Horizontal)
-        self._dim.setRange(0, 100)
-        self._dim_value = muted('68%')
-        self._dim_value.setMinimumWidth(44)
-        self._dim.valueChanged.connect(self._on_dim_changed)
-        dim_row = QHBoxLayout()
-        dim_row.setSpacing(10)
-        dim_label = QLabel('Oscurecer el fondo')
-        dim_label.setMinimumWidth(190)
-        dim_row.addWidget(dim_label)
-        dim_row.addWidget(self._dim, 1)
-        dim_row.addWidget(self._dim_value)
-        card.body.addLayout(dim_row)
-
         self._reduce_motion = self._toggle(
             card,
             'Reducir animaciones',
-            'Quita los desplazamientos suaves de las páginas',
+            'Quita la nieve y los desplazamientos suaves de los controles',
         )
-        self._reduce_motion.toggled.connect(lambda value: self._store('reduce_motion', value))
+        self._reduce_motion.toggled.connect(
+            lambda value: self._store_appearance('reduce_motion', value)
+        )
 
     def _build_shell(self) -> None:
-        card = self._section('Aplicación', 'Cómo arranca y cómo se esconde FleaSEN.')
+        card = self._section(
+            'Aplicación',
+            'Cómo arranca y cómo se esconde FleaSEN.',
+            'sliders',
+        )
 
         self._open_dashboard = self._toggle(
             card,
@@ -222,7 +246,7 @@ class SettingsView(QWidget):
         self._show_notifications = self._toggle(
             card,
             'Mostrar avisos de la bandeja',
-            'Notificaciones cortas al encender, apagar o fallar',
+            'Notificaciones cortas al aplicar, al cerrar Roblox o al fallar',
         )
         self._show_notifications.toggled.connect(
             lambda value: self._store('show_notifications', value)
@@ -239,53 +263,97 @@ class SettingsView(QWidget):
         card = self._section(
             'Diagnóstico',
             'Para cuando un reemplazo no sale: deja por escrito qué pasó regla por regla.',
+            'activity',
         )
 
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        report = QPushButton('Guardar informe de diagnóstico')
-        report.setToolTip('Ajustes, reglas activas, estado de la caché de Roblox y el registro')
-        report.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        host = QWidget()
+        row = FlowLayout(host)
+        report = self._action_button(
+            'layers',
+            'Guardar informe',
+            'Ajustes, reglas activas, estado de la caché de Roblox y el registro',
+        )
         report.clicked.connect(self._save_report)
         row.addWidget(report)
-        row.addStretch(1)
-        card.body.addLayout(row)
-
+        card.add(host)
         card.add(
-            muted(
+            faint(
                 'El informe se guarda junto al registro. Adjúntalo tal cual: dice cuántas '
                 'entradas tiene la caché y en qué se quedó cada regla.'
             )
         )
 
     def _build_maintenance(self) -> None:
-        card = self._section('Mantenimiento', 'Archivos de FleaSEN y caché de Roblox.')
-        row = QHBoxLayout()
-        row.setSpacing(8)
+        card = self._section(
+            'Mantenimiento',
+            'Archivos de FleaSEN y caché de Roblox.',
+            'folder',
+        )
 
-        for text, tooltip, handler in (
+        host = QWidget()
+        row = FlowLayout(host)
+        for glyph, text, tooltip, handler, name, colour in (
             (
+                'trash',
                 'Vaciar caché de Roblox',
-                'Borra rbx-storage.db ahora mismo, y con él los reemplazos ya escritos',
+                'Borra rbx-storage.db ahora, y con él los reemplazos ya escritos',
                 self._delete_cache,
+                '',
+                '#d8d9e0',
             ),
-            ('Abrir carpeta de datos', 'Ajustes, perfiles, registros y CA', self._open_config_dir),
+            (
+                'folder',
+                'Abrir carpeta de datos',
+                'Ajustes, perfiles, registros y copias de las entradas originales',
+                self._open_config_dir,
+                '',
+                '#d8d9e0',
+            ),
+            (
+                'refresh',
+                'Restablecer ajustes',
+                'Devuelve cada ajuste a su valor de fábrica; los perfiles se quedan',
+                self._reset_settings,
+                'Danger',
+                '#f87171',
+            ),
         ):
-            button = QPushButton(text)
-            button.setToolTip(tooltip)
-            button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            button = self._action_button(glyph, text, tooltip, name=name, colour=colour)
             button.clicked.connect(handler)
             row.addWidget(button)
+        card.add(host)
 
-        reset = QPushButton('Restablecer ajustes')
-        reset.setObjectName('Danger')
-        reset.setToolTip('Devuelve cada ajuste a su valor de fábrica; los perfiles se quedan')
-        reset.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        reset.clicked.connect(self._reset_settings)
-        row.addWidget(reset)
+    @staticmethod
+    def _action_button(
+        glyph: str,
+        text: str,
+        tooltip: str,
+        *,
+        name: str = '',
+        colour: str = '#d8d9e0',
+    ) -> QPushButton:
+        """Return a labelled button carrying the painted icon *glyph*."""
+        button = QPushButton(text)
+        if name:
+            button.setObjectName(name)
+        button.setIcon(icons.icon(glyph, 16, colour))
+        button.setIconSize(QSize(16, 16))
+        button.setToolTip(tooltip)
+        button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        return button
 
-        row.addStretch(1)
-        card.body.addLayout(row)
+    # Responsive layout
+
+    def apply_layout(self, width: int) -> None:
+        """Fit this page to the width it has been given."""
+        narrow = width < _NARROW_FROM
+        if narrow == self._narrow:
+            return
+        self._narrow = narrow
+        for label in self._row_labels:
+            label.setMinimumWidth(_LABEL_NARROW if narrow else _LABEL_WIDE)
+        for card in self._cards:
+            card.set_compact(narrow)
 
     # State
 
@@ -385,6 +453,13 @@ class SettingsView(QWidget):
     # Actions
 
     def _delete_cache(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            'Caché de Roblox',
+            'Vaciar la caché borra los reemplazos ya escritos. ¿Seguir?',
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         messages = delete_cache()
         for message in messages:
             log_buffer.log('Cache', message)

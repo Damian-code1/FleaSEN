@@ -196,7 +196,7 @@ def test_a_written_swap_reaches_the_activity_feed(dashboard) -> None:
     assert feed.item(0, 1).text() == '1111111111'
     assert feed.item(0, 2).text() == '2222222222'
     assert feed.item(0, 3).text() == 'aplicado'
-    assert dashboard.activity_view._applied_label.text() == '1'
+    assert dashboard.activity_view._applied_stat.value() == '1'
 
 
 def test_a_rule_waiting_for_a_first_load_is_counted_apart(dashboard) -> None:
@@ -210,6 +210,116 @@ def test_a_rule_waiting_for_a_first_load_is_counted_apart(dashboard) -> None:
     )
 
     view = dashboard.activity_view
-    assert view._pending_label.text() == '1'
-    assert view._failed_label.text() == '0'
+    assert view._pending_stat.value() == '1'
+    assert view._failed_stat.value() == '0'
     assert view._feed.item(0, 3).text() == 'falta cargarlo en el juego'
+
+
+# Chrome
+
+
+def test_the_window_cannot_be_shrunk_past_its_minimum(dashboard) -> None:
+    minimum = dashboard.minimumSize()
+    assert minimum.width() == 560
+    assert minimum.height() == 430
+    dashboard.resize(200, 200)
+    assert dashboard.width() >= minimum.width()
+    assert dashboard.height() >= minimum.height()
+
+
+def test_the_rail_drops_its_labels_when_the_window_narrows(dashboard) -> None:
+    dashboard.resize(1100, 700)
+    dashboard._apply_layout()
+    assert dashboard._sidebar.width() == 190
+    assert dashboard._nav_buttons[0].text().strip() == 'Reemplazos'
+    assert dashboard._apply_button.text() == 'Aplicar'
+
+    dashboard.resize(640, 460)
+    dashboard._apply_layout()
+    assert dashboard._sidebar.width() == 60
+    assert not dashboard._nav_buttons[0].text()
+    assert dashboard._nav_buttons[0].objectName() == 'NavRailButton'
+
+
+def test_the_apply_button_keeps_its_icon_without_a_label(dashboard) -> None:
+    dashboard.resize(600, 440)
+    dashboard._apply_layout()
+    assert not dashboard._apply_button.text()
+    assert not dashboard._apply_button.icon().isNull()
+    assert dashboard._apply_button.width() == 40
+
+
+def test_every_page_fits_the_narrowest_window(dashboard) -> None:
+    dashboard.resize(560, 430)
+    dashboard._apply_layout()
+    for index in range(dashboard._pages.count()):
+        page = dashboard._pages.widget(index)
+        assert page is not None
+        assert page.minimumSizeHint().width() <= 520
+
+
+def test_a_message_the_window_ignores_answers_with_a_number(dashboard) -> None:
+    # PyQt writes this second value into the message result, so None crashes.
+    handled, result = dashboard.nativeEvent(b'nothing_like_it', None)
+    assert handled is False
+    assert isinstance(result, int)
+
+
+# Painted parts
+
+
+@pytest.mark.parametrize('name', ['swap', 'activity', 'sliders', 'info', 'trash'])
+def test_an_icon_fills_the_box_it_is_asked_for(qtbot: QtBot, name: str) -> None:
+    from fleasen.gui import icons
+
+    del qtbot
+    image = icons.pixmap(name, 32, '#ffffff').toImage()
+    assert not image.isNull()
+    opaque = [
+        (x, y)
+        for y in range(image.height())
+        for x in range(image.width())
+        if image.pixelColor(x, y).alpha() > 0
+    ]
+    assert opaque, f'{name} drew nothing'
+    # The grid is drawn whole, not clipped to a corner of the pixmap.
+    assert max(x for x, _ in opaque) > image.width() * 0.55
+    assert max(y for _, y in opaque) > image.height() * 0.55
+
+
+def test_every_icon_has_a_name_and_a_drawing() -> None:
+    from fleasen.gui import icons
+
+    assert 'swap' in icons.ICON_NAMES
+    for name in icons.ICON_NAMES:
+        assert not icons.pixmap(name, 18).isNull()
+
+
+def test_a_switch_reports_what_it_was_clicked_into(qtbot: QtBot) -> None:
+    from fleasen.gui.glass import Switch
+
+    switch = Switch('Nieve')
+    qtbot.addWidget(switch)
+    assert not switch.isChecked()
+    switch.setChecked(True)
+    assert switch.isChecked()
+    assert switch.sizeHint().width() > 42
+
+
+def test_the_flow_layout_wraps_when_the_row_runs_out(qtbot: QtBot) -> None:
+    from PyQt6.QtWidgets import QPushButton, QWidget
+
+    from fleasen.gui.glass import FlowLayout
+
+    host = QWidget()
+    qtbot.addWidget(host)
+    layout = FlowLayout(host, spacing=8)
+    for _ in range(4):
+        button = QPushButton('x' * 12)
+        button.setFixedSize(120, 30)
+        layout.addWidget(button)
+
+    host.setFixedWidth(520)
+    host.show()
+    one_row = layout.heightForWidth(520)
+    assert layout.heightForWidth(250) > one_row

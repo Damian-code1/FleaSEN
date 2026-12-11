@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import QSize, Qt, QUrl
 from PyQt6.QtGui import QCursor, QDesktopServices, QIcon
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from ..utils import (
     APP_CREDITS,
@@ -16,7 +16,8 @@ from ..utils import (
     get_icon_path,
     open_folder,
 )
-from .glass import Card, heading, muted, separator
+from . import icons
+from .glass import Card, Divider, faint, heading, muted
 
 __all__ = ['AboutView']
 
@@ -27,17 +28,44 @@ class AboutView(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        layout.addWidget(self._build_identity_card())
-        layout.addWidget(self._build_credits_card())
-        layout.addWidget(self._build_how_card())
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        viewport = scroll.viewport()
+        if viewport is not None:
+            viewport.setObjectName('ScrollViewport')
+            viewport.setStyleSheet('QWidget#ScrollViewport { background: transparent; }')
+        outer.addWidget(scroll)
+
+        body = QWidget()
+        body.setObjectName('ScrollBody')
+        body.setStyleSheet('QWidget#ScrollBody { background: transparent; }')
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSpacing(12)
+        scroll.setWidget(body)
+
+        self._cards = [
+            self._build_identity_card(),
+            self._build_credits_card(),
+            self._build_how_card(),
+        ]
+        for card in self._cards:
+            layout.addWidget(card)
         layout.addStretch(1)
 
-    def _build_identity_card(self) -> QWidget:
-        card = Card()
+    def apply_layout(self, width: int) -> None:
+        """Fit this page to the width it has been given."""
+        for card in self._cards:
+            card.set_compact(width < 560)
+
+    def _build_identity_card(self) -> Card:
+        card = Card(accent=True)
         row = QHBoxLayout()
         row.setSpacing(14)
 
@@ -58,11 +86,15 @@ class AboutView(QWidget):
         buttons.setSpacing(6)
 
         repo = QPushButton('Repositorio')
+        repo.setIcon(icons.icon('layers', 16, '#d8d9e0'))
+        repo.setIconSize(QSize(16, 16))
         repo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         repo.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(APP_REPO)))
         buttons.addWidget(repo)
 
         data = QPushButton('Carpeta de datos')
+        data.setIcon(icons.icon('folder', 16, '#d8d9e0'))
+        data.setIconSize(QSize(16, 16))
         data.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         data.clicked.connect(self._open_config_dir)
         buttons.addWidget(data)
@@ -72,17 +104,17 @@ class AboutView(QWidget):
         return card
 
     @staticmethod
-    def _build_credits_card() -> QWidget:
+    def _build_credits_card() -> Card:
         card = Card()
-        card.add(heading('Créditos', sub=True))
+        card.header('Créditos', glyph='user')
 
         credit = QLabel(APP_CREDITS)
-        credit.setObjectName('StatBig')
+        credit.setObjectName('StatBigAccent')
         card.add(credit)
         card.add(muted('Todo el crédito de este programa es suyo.'))
-        card.add(separator())
+        card.add(Divider())
         card.add(
-            muted(
+            faint(
                 'FleaSEN deriva de Fleasion y se distribuye bajo la GPL-3.0; el texto de la '
                 'licencia y el aviso del proyecto original van incluidos en el repositorio.'
             )
@@ -90,18 +122,53 @@ class AboutView(QWidget):
         return card
 
     @staticmethod
-    def _build_how_card() -> QWidget:
+    def _build_how_card() -> Card:
         card = Card()
-        card.add(heading('Cómo funciona', sub=True))
+        card.header(
+            'Cómo funciona',
+            'Sin proxy, sin certificados y sin tocar los archivos del instalador.',
+            glyph='database',
+        )
+        card.add(Divider())
+
+        for glyph, text in (
+            ('key', 'Con tu sesión, FleaSEN descarga los bytes del objeto que llevás puesto.'),
+            (
+                'search',
+                (
+                    'Busca en la caché de Roblox la entrada que contiene exactamente esos bytes, '
+                    'así no hace falta adivinar cómo se calcula su clave.'
+                ),
+            ),
+            (
+                'undo',
+                (
+                    'Guarda una copia de esa entrada: «Deshacer todo» devuelve los bytes '
+                    'originales cuando quieras.'
+                ),
+            ),
+            (
+                'swap',
+                (
+                    'Escribe encima los bytes del objeto nuevo. La próxima vez que Roblox cargue '
+                    'la primera ID, lee su caché y te muestra el segundo objeto.'
+                ),
+            ),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            badge = QLabel()
+            badge.setPixmap(icons.pixmap(glyph, 16, '#8b8c95'))
+            badge.setFixedWidth(20)
+            row.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+            row.addWidget(muted(text), 1)
+            card.body.addLayout(row)
+
+        card.add(Divider())
         card.add(
-            muted(
-                'Roblox guarda cada objeto que descarga en su propia caché, en tu disco. '
-                'FleaSEN descarga el objeto que llevás puesto, busca en esa caché la entrada '
-                'que tiene exactamente esos bytes, y le escribe encima los bytes del objeto '
-                'nuevo. La próxima vez que Roblox cargue la primera ID, lee su caché y te '
-                'muestra el segundo objeto. Guarda una copia de los bytes originales, así que '
-                '«Deshacer todo» los devuelve. Nada de esto sale de tu máquina: sólo vos ves '
-                'el cambio, y hace falta haber cargado el objeto al menos una vez en el juego.'
+            faint(
+                'Nada de esto sale de tu máquina: sólo vos ves el cambio, y hace falta haber '
+                'cargado el objeto al menos una vez en el juego.'
             )
         )
         return card

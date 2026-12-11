@@ -1,4 +1,4 @@
-"""The replacement rules page: profiles, the rule editor and the rule table."""
+"""The replacement rules page: applying, profiles, the editor and the table."""
 
 from __future__ import annotations
 
@@ -6,11 +6,10 @@ import dataclasses
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -33,23 +32,34 @@ from ..cache import SwapService, SwapStatus
 from ..config import ReplacementRule, is_valid_profile_name, new_rule_id, parse_asset_id
 from ..utils import log_buffer
 from ..utils.threading import run_in_thread
-from .glass import Card, heading, muted
+from . import icons
+from .glass import (
+    Card,
+    Divider,
+    Dot,
+    EmptyState,
+    FlowLayout,
+    Switch,
+    heading,
+    icon_button,
+    muted,
+)
+from .theme import CONTROL_HEIGHT
 
 if TYPE_CHECKING:
     from ..config import ConfigManager
 
 __all__ = ['ReplacerView']
 
-# Qt will shrink a widget below its size hint when a layout runs out of
-# room, which clips button labels rather than hiding them. Every control
-# on this page is given a floor instead, and the page scrolls.
-_CONTROL_HEIGHT: Final = 34
-
 _COL_ENABLED: Final = 0
 _COL_LABEL: Final = 1
 _COL_TARGET: Final = 2
 _COL_REPLACEMENT: Final = 3
 _COL_ACTIONS: Final = 4
+
+# Below this page width the table drops its name column and the search box,
+# and the cards tighten their padding.
+_NARROW_FROM: Final = 560
 
 
 class _SwapBridge(QObject):
@@ -75,6 +85,7 @@ class ReplacerView(QWidget):
         self._rules: list[ReplacementRule] = []
         self._editing_id: str | None = None
         self._loading = False
+        self._narrow = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -98,42 +109,32 @@ class ReplacerView(QWidget):
         body.setStyleSheet('QWidget#ScrollBody { background: transparent; }')
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 8, 0)
-        layout.setSpacing(14)
+        layout.setSpacing(12)
         scroll.setWidget(body)
 
-        layout.addWidget(self._build_apply_card())
-        layout.addWidget(self._build_profile_card())
-        layout.addWidget(self._build_editor_card())
-        table_card = self._build_table_card()
-        table_card.setMinimumHeight(260)
-        layout.addWidget(table_card, 1)
-        self._enforce_control_heights()
+        self._cards = [
+            self._build_apply_card(),
+            self._build_profile_card(),
+            self._build_editor_card(),
+            self._build_table_card(),
+        ]
+        for card in self._cards[:-1]:
+            layout.addWidget(card)
+        self._cards[-1].setMinimumHeight(240)
+        layout.addWidget(self._cards[-1], 1)
 
         self.reload()
 
     # Construction
 
-    def _enforce_control_heights(self) -> None:
-        """Stop any control on this page from shrinking its label away.
-
-        A short window used to flatten the buttons until their text was
-        cut through the middle. Qt only does that because a widget may be
-        squeezed below its size hint; a floor plus the page's scroll area
-        turns the same situation into a scrollbar instead.
-        """
-        for widget in self.findChildren((QPushButton, QLineEdit, QComboBox)):
-            if widget.minimumHeight() < _CONTROL_HEIGHT:
-                widget.setMinimumHeight(_CONTROL_HEIGHT)
-
-    def _build_apply_card(self) -> QWidget:
+    def _build_apply_card(self) -> Card:
         """Build the card that holds the session cookie and the apply button."""
-        card = Card()
-        card.add(heading('Aplicar al Roblox de esta máquina', sub=True))
-        card.add(
-            muted(
-                'FleaSEN escribe el item nuevo dentro de la caché de Roblox. '
-                'Cerrá Roblox antes de aplicar.'
-            )
+        card = Card(accent=True)
+        card.header(
+            'Aplicar al Roblox de esta máquina',
+            'FleaSEN escribe el objeto nuevo dentro de la caché de Roblox. '
+            'Cerrá Roblox antes de aplicar.',
+            glyph='database',
         )
 
         cookie_row = QHBoxLayout()
@@ -141,42 +142,236 @@ class ReplacerView(QWidget):
         self._cookie_input = QLineEdit()
         self._cookie_input.setEchoMode(QLineEdit.EchoMode.Password)
         self._cookie_input.setPlaceholderText('Pegá acá tu cookie .ROBLOSECURITY')
-        self._cookie_input.setMinimumHeight(_CONTROL_HEIGHT)
+        self._cookie_input.setClearButtonEnabled(True)
         self._cookie_input.setToolTip(
             'Se guarda sólo en memoria mientras FleaSEN esté abierto: '
             'nunca se escribe en disco ni en el registro'
         )
+        self._cookie_input.returnPressed.connect(self._on_cookie_entered)
         cookie_row.addWidget(self._cookie_input, 1)
 
         use_cookie = QPushButton('Usar cookie')
-        use_cookie.setMinimumHeight(_CONTROL_HEIGHT)
+        use_cookie.setIcon(icons.icon('key', 16, '#d8d9e0'))
+        use_cookie.setIconSize(QSize(16, 16))
         use_cookie.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         use_cookie.clicked.connect(self._on_cookie_entered)
         cookie_row.addWidget(use_cookie)
         card.body.addLayout(cookie_row)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        actions_host = QWidget()
+        actions = FlowLayout(actions_host)
         self._apply_button = QPushButton('Aplicar reemplazos')
-        self._apply_button.setMinimumHeight(_CONTROL_HEIGHT)
         self._apply_button.setObjectName('Primary')
+        self._apply_button.setIcon(icons.icon('play', 15, '#0b0b12'))
+        self._apply_button.setIconSize(QSize(15, 15))
         self._apply_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._apply_button.clicked.connect(self._on_apply)
         actions.addWidget(self._apply_button)
 
         self._restore_button = QPushButton('Deshacer todo')
-        self._restore_button.setMinimumHeight(_CONTROL_HEIGHT)
+        self._restore_button.setIcon(icons.icon('undo', 16, '#d8d9e0'))
+        self._restore_button.setIconSize(QSize(16, 16))
         self._restore_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._restore_button.setToolTip('Devuelve cada entrada de la caché a sus bytes originales')
         self._restore_button.clicked.connect(self._on_restore)
         actions.addWidget(self._restore_button)
-        actions.addStretch(1)
-        card.body.addLayout(actions)
+        card.add(actions_host)
 
+        status_row = QHBoxLayout()
+        status_row.setSpacing(9)
+        self._apply_dot = Dot('off', 8)
+        status_row.addWidget(self._apply_dot, 0, Qt.AlignmentFlag.AlignTop)
         self._apply_status = muted('Sin cookie cargada.')
         self._apply_status.setWordWrap(True)
-        card.add(self._apply_status)
+        status_row.addWidget(self._apply_status, 1)
+        card.body.addLayout(status_row)
         return card
+
+    def _build_profile_card(self) -> Card:
+        card = Card(tight=True)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+
+        label = QLabel('Perfil')
+        label.setObjectName('SubHeading')
+        row.addWidget(label)
+
+        self._profile_combo = QComboBox()
+        self._profile_combo.setMinimumWidth(170)
+        self._profile_combo.currentTextChanged.connect(self._on_profile_selected)
+        row.addWidget(self._profile_combo, 1)
+
+        self._profile_enabled = Switch('Activo')
+        self._profile_enabled.setToolTip('Un perfil activo aporta sus reglas al aplicar')
+        self._profile_enabled.toggled.connect(self._on_profile_enabled_toggled)
+        row.addWidget(self._profile_enabled)
+
+        new_button = icon_button('plus', 'Crear un perfil vacío')
+        new_button.clicked.connect(self._create_profile)
+        row.addWidget(new_button)
+
+        menu = QMenu(self)
+        for text, handler in (
+            ('Renombrar…', self._rename_profile),
+            ('Duplicar…', self._duplicate_profile),
+            ('Importar…', self._import_profile),
+            ('Exportar…', self._export_profile),
+        ):
+            action = menu.addAction(text)
+            if action is not None:
+                action.triggered.connect(handler)
+        menu.addSeparator()
+        delete_action = menu.addAction('Eliminar perfil')
+        if delete_action is not None:
+            delete_action.triggered.connect(self._delete_profile)
+
+        more_button = icon_button('dots', 'Más acciones del perfil')
+        more_button.setMenu(menu)
+        row.addWidget(more_button)
+
+        card.body.addLayout(row)
+        return card
+
+    def _build_editor_card(self) -> Card:
+        card = Card()
+        card.header(
+            'Nueva regla',
+            'La ID que ya llevás puesta, y la ID de Roblox que querés ver en su lugar. '
+            'Las dos hacen falta: este método escribe los bytes de la segunda encima de '
+            'la primera.',
+            glyph='plus',
+        )
+
+        row_host = QWidget()
+        row = FlowLayout(row_host)
+
+        self._label_input = QLineEdit()
+        self._label_input.setPlaceholderText('Nombre (opcional)')
+        self._label_input.setMinimumWidth(190)
+        row.addWidget(self._label_input)
+
+        self._target_input = QLineEdit()
+        self._target_input.setPlaceholderText('ID puesta')
+        self._target_input.setMinimumWidth(130)
+        self._target_input.returnPressed.connect(self._commit_rule)
+        row.addWidget(self._target_input)
+
+        arrow = QLabel()
+        arrow.setPixmap(icons.pixmap('swap', 17, '#8b8c95'))
+        arrow.setFixedSize(22, CONTROL_HEIGHT)
+        arrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(arrow)
+
+        self._replacement_input = QLineEdit()
+        self._replacement_input.setPlaceholderText('ID nueva')
+        self._replacement_input.setMinimumWidth(130)
+        self._replacement_input.returnPressed.connect(self._commit_rule)
+        row.addWidget(self._replacement_input)
+
+        self._commit_button = QPushButton('Añadir')
+        self._commit_button.setObjectName('Primary')
+        self._commit_button.setIcon(icons.icon('plus', 15, '#0b0b12'))
+        self._commit_button.setIconSize(QSize(15, 15))
+        self._commit_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._commit_button.clicked.connect(self._commit_rule)
+        row.addWidget(self._commit_button)
+
+        self._cancel_button = QPushButton('Cancelar')
+        self._cancel_button.setObjectName('Ghost')
+        self._cancel_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._cancel_button.clicked.connect(self._clear_editor)
+        self._cancel_button.setVisible(False)
+        row.addWidget(self._cancel_button)
+
+        card.add(row_host)
+
+        self._editor_hint = QLabel('')
+        self._editor_hint.setObjectName('Faint')
+        self._editor_hint.setWordWrap(True)
+        card.add(self._editor_hint)
+        return card
+
+    def _build_table_card(self) -> Card:
+        card = Card()
+
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self._table_title = heading('Reglas', sub=True)
+        header.addWidget(self._table_title)
+        header.addStretch(1)
+
+        self._search_input = QLineEdit()
+        self._search_input.setPlaceholderText('Buscar…')
+        self._search_input.setClearButtonEnabled(True)
+        self._search_input.setFixedWidth(170)
+        self._search_input.textChanged.connect(self._apply_filter)
+        header.addWidget(self._search_input)
+
+        self._enable_all = icon_button('check', 'Activar todas las reglas')
+        self._enable_all.clicked.connect(lambda: self._set_all_enabled(enabled=True))
+        header.addWidget(self._enable_all)
+
+        self._disable_all = icon_button('cross', 'Desactivar todas las reglas')
+        self._disable_all.clicked.connect(lambda: self._set_all_enabled(enabled=False))
+        header.addWidget(self._disable_all)
+
+        self._clear_all = icon_button(
+            'trash', 'Borrar todas las reglas del perfil', object_name='Danger', color='#f87171'
+        )
+        self._clear_all.clicked.connect(self._clear_rules)
+        header.addWidget(self._clear_all)
+
+        card.body.addLayout(header)
+        card.add(Divider())
+
+        self._table = QTableWidget(0, 5)
+        self._table.setHorizontalHeaderLabels(['', 'Nombre', 'Puesta', 'Nueva', ''])
+        vertical_header = self._table.verticalHeader()
+        if vertical_header is not None:
+            vertical_header.setVisible(False)
+            vertical_header.setDefaultSectionSize(40)
+        self._table.setShowGrid(False)
+        self._table.setAlternatingRowColors(False)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setFrameShape(QFrame.Shape.NoFrame)
+        self._table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self._table.cellDoubleClicked.connect(self._on_row_activated)
+
+        table_header = self._table.horizontalHeader()
+        if table_header is not None:
+            table_header.setSectionResizeMode(_COL_ENABLED, QHeaderView.ResizeMode.Fixed)
+            table_header.setSectionResizeMode(_COL_LABEL, QHeaderView.ResizeMode.Stretch)
+            table_header.setSectionResizeMode(_COL_TARGET, QHeaderView.ResizeMode.Stretch)
+            table_header.setSectionResizeMode(_COL_REPLACEMENT, QHeaderView.ResizeMode.Stretch)
+            table_header.setSectionResizeMode(_COL_ACTIONS, QHeaderView.ResizeMode.Fixed)
+            table_header.setHighlightSections(False)
+        self._table.setColumnWidth(_COL_ENABLED, 56)
+        self._table.setColumnWidth(_COL_ACTIONS, 76)
+
+        card.add(self._table, 1)
+
+        self._empty_state = EmptyState(
+            'swap',
+            'Todavía no hay reglas en este perfil',
+            'Poné arriba la ID que llevás puesta y la que querés en su lugar.',
+        )
+        card.add(self._empty_state, 1)
+        return card
+
+    # Responsive layout
+
+    def apply_layout(self, width: int) -> None:
+        """Fit this page to the width it has been given."""
+        narrow = width < _NARROW_FROM
+        if narrow != self._narrow:
+            self._narrow = narrow
+            self._table.setColumnHidden(_COL_LABEL, narrow)
+            self._search_input.setVisible(not narrow)
+            for card in self._cards:
+                card.set_compact(narrow)
+        self._search_input.setFixedWidth(min(170, max(110, width // 4)))
 
     # Applying
 
@@ -184,25 +379,35 @@ class ReplacerView(QWidget):
         """Start a swap run, as the window's apply button does."""
         self._on_apply()
 
+    def _set_status(self, state: str, text: str) -> None:
+        self._apply_dot.set_state(state)
+        self._apply_status.setText(text)
+
     def _on_cookie_entered(self) -> None:
         recognised = self._swaps.set_cookie(self._cookie_input.text())
         self._cookie_input.clear()
-        self._apply_status.setText(
+        self._cookie_input.setProperty('state', 'ok' if recognised else 'bad')
+        style = self._cookie_input.style()
+        if style is not None:
+            style.unpolish(self._cookie_input)
+            style.polish(self._cookie_input)
+        self._set_status(
+            'on' if recognised else 'bad',
             'Cookie cargada para esta sesión.'
             if recognised
-            else 'Eso no parece una cookie .ROBLOSECURITY. Volvé a pegarla entera.'
+            else 'Eso no parece una cookie .ROBLOSECURITY. Volvé a pegarla entera.',
         )
 
     def _on_apply(self) -> None:
         if not self._swaps.has_cookie:
-            self._apply_status.setText('Pegá tu cookie primero: sin sesión Roblox responde 401.')
+            self._set_status('bad', 'Pegá tu cookie primero: sin sesión Roblox responde 401.')
             return
         if not self._swaps.cache_available():
-            self._apply_status.setText('No encuentro la caché de Roblox en esta máquina.')
+            self._set_status('bad', 'No encuentro la caché de Roblox en esta máquina.')
             return
 
         self._apply_button.setEnabled(False)
-        self._apply_status.setText('Resolviendo ids y escribiendo en la caché…')
+        self._set_status('busy', 'Resolviendo ids y escribiendo en la caché…')
 
         @run_in_thread
         def work() -> None:
@@ -229,199 +434,23 @@ class ReplacerView(QWidget):
             for outcome in outcomes
             if outcome.status is not SwapStatus.APPLIED
         )
-        self._apply_status.setText('\n'.join(lines))
+        state = 'on' if applied and not failed else ('bad' if failed else 'busy')
+        self._set_status(state, '\n'.join(lines))
         self.run_finished.emit()
 
     def _on_swap_failed(self, message: str) -> None:
         self._apply_button.setEnabled(True)
-        self._apply_status.setText(message)
+        self._set_status('bad', message)
 
     def _on_restore(self) -> None:
         restored = self._swaps.restore()
-        self._apply_status.setText(
+        self._set_status(
+            'on' if restored else 'off',
             f'{restored} entradas devueltas a sus bytes originales.'
             if restored
-            else 'No había nada que deshacer.'
+            else 'No había nada que deshacer.',
         )
         self.run_finished.emit()
-
-    def _build_profile_card(self) -> QWidget:
-        card = Card(tight=True)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-
-        label = QLabel('Perfil')
-        label.setObjectName('SubHeading')
-        row.addWidget(label)
-
-        self._profile_combo = QComboBox()
-        self._profile_combo.setMinimumWidth(190)
-        self._profile_combo.currentTextChanged.connect(self._on_profile_selected)
-        row.addWidget(self._profile_combo)
-
-        self._profile_enabled = QCheckBox('Activo')
-        self._profile_enabled.setToolTip('Un perfil activo aporta sus reglas al aplicar')
-        self._profile_enabled.toggled.connect(self._on_profile_enabled_toggled)
-        row.addWidget(self._profile_enabled)
-
-        row.addStretch(1)
-
-        new_button = QPushButton('Nuevo perfil')
-        new_button.setObjectName('Chip')
-        new_button.setToolTip('Crear un perfil vacío')
-        new_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        new_button.clicked.connect(self._create_profile)
-        row.addWidget(new_button)
-
-        menu = QMenu(self)
-        for text, handler in (
-            ('Renombrar…', self._rename_profile),
-            ('Duplicar…', self._duplicate_profile),
-            ('Importar…', self._import_profile),
-            ('Exportar…', self._export_profile),
-        ):
-            action = menu.addAction(text)
-            if action is not None:
-                action.triggered.connect(handler)
-        menu.addSeparator()
-        delete_action = menu.addAction('Eliminar perfil')
-        if delete_action is not None:
-            delete_action.triggered.connect(self._delete_profile)
-
-        more_button = QPushButton('⋯')
-        more_button.setObjectName('Chip')
-        more_button.setToolTip('Más acciones del perfil')
-        more_button.setFixedWidth(48)
-        more_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        more_button.setMenu(menu)
-        row.addWidget(more_button)
-
-        card.body.addLayout(row)
-        return card
-
-    def _build_editor_card(self) -> QWidget:
-        card = Card()
-        card.add(heading('Nueva regla', sub=True))
-        card.add(
-            muted(
-                'Pon la ID del objeto que ya llevas puesto y la ID del objeto de Roblox que '
-                'quieres ver en su lugar. Las dos hacen falta: este método escribe los bytes '
-                'del segundo encima del primero, así que sin objeto nuevo no hay nada que '
-                'escribir.'
-            )
-        )
-
-        row = QHBoxLayout()
-        row.setSpacing(8)
-
-        self._label_input = QLineEdit()
-        self._label_input.setPlaceholderText('Nombre (opcional)')
-        self._label_input.setMinimumWidth(150)
-        self._label_input.setMinimumHeight(_CONTROL_HEIGHT)
-        row.addWidget(self._label_input, 2)
-
-        self._target_input = QLineEdit()
-        self._target_input.setPlaceholderText('ID puesta')
-        self._target_input.setMinimumHeight(_CONTROL_HEIGHT)
-        self._target_input.returnPressed.connect(self._commit_rule)
-        row.addWidget(self._target_input, 1)
-
-        arrow = QLabel('→')
-        arrow.setObjectName('Accent')
-        row.addWidget(arrow)
-
-        self._replacement_input = QLineEdit()
-        self._replacement_input.setPlaceholderText('ID nueva')
-        self._replacement_input.setMinimumHeight(_CONTROL_HEIGHT)
-        self._replacement_input.returnPressed.connect(self._commit_rule)
-        row.addWidget(self._replacement_input, 1)
-
-        self._commit_button = QPushButton('Añadir')
-        self._commit_button.setMinimumHeight(_CONTROL_HEIGHT)
-        self._commit_button.setObjectName('Primary')
-        self._commit_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._commit_button.clicked.connect(self._commit_rule)
-        row.addWidget(self._commit_button)
-
-        self._cancel_button = QPushButton('Cancelar')
-        self._cancel_button.setMinimumHeight(_CONTROL_HEIGHT)
-        self._cancel_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._cancel_button.clicked.connect(self._clear_editor)
-        self._cancel_button.setVisible(False)
-        row.addWidget(self._cancel_button)
-
-        card.body.addLayout(row)
-
-        self._editor_hint = QLabel('')
-        self._editor_hint.setObjectName('Muted')
-        card.add(self._editor_hint)
-        return card
-
-    def _build_table_card(self) -> QWidget:
-        card = Card()
-
-        header = QHBoxLayout()
-        header.setSpacing(8)
-        self._table_title = heading('Reglas', sub=True)
-        header.addWidget(self._table_title)
-        header.addStretch(1)
-
-        self._search_input = QLineEdit()
-        self._search_input.setPlaceholderText('Buscar…')
-        self._search_input.setMaximumWidth(200)
-        self._search_input.textChanged.connect(self._apply_filter)
-        header.addWidget(self._search_input)
-
-        enable_all = QPushButton('Activar todo')
-        enable_all.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        enable_all.clicked.connect(lambda: self._set_all_enabled(enabled=True))
-        header.addWidget(enable_all)
-
-        disable_all = QPushButton('Desactivar todo')
-        disable_all.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        disable_all.clicked.connect(lambda: self._set_all_enabled(enabled=False))
-        header.addWidget(disable_all)
-
-        clear_all = QPushButton('Vaciar')
-        clear_all.setObjectName('Danger')
-        clear_all.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        clear_all.clicked.connect(self._clear_rules)
-        header.addWidget(clear_all)
-
-        card.body.addLayout(header)
-
-        self._table = QTableWidget(0, 5)
-        self._table.setHorizontalHeaderLabels(['', 'Nombre', 'Puesta', 'Nueva', ''])
-        vertical_header = self._table.verticalHeader()
-        if vertical_header is not None:
-            vertical_header.setVisible(False)
-            vertical_header.setDefaultSectionSize(38)
-        self._table.setShowGrid(False)
-        self._table.setAlternatingRowColors(False)
-        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.setFrameShape(QFrame.Shape.NoFrame)
-        self._table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        self._table.cellDoubleClicked.connect(self._on_row_activated)
-
-        table_header = self._table.horizontalHeader()
-        if table_header is not None:
-            table_header.setSectionResizeMode(_COL_ENABLED, QHeaderView.ResizeMode.Fixed)
-            table_header.setSectionResizeMode(_COL_LABEL, QHeaderView.ResizeMode.Stretch)
-            table_header.setSectionResizeMode(_COL_TARGET, QHeaderView.ResizeMode.Fixed)
-            table_header.setSectionResizeMode(_COL_REPLACEMENT, QHeaderView.ResizeMode.Fixed)
-            table_header.setSectionResizeMode(_COL_ACTIONS, QHeaderView.ResizeMode.Fixed)
-        self._table.setColumnWidth(_COL_ENABLED, 44)
-        self._table.setColumnWidth(_COL_TARGET, 140)
-        self._table.setColumnWidth(_COL_REPLACEMENT, 160)
-        self._table.setColumnWidth(_COL_ACTIONS, 92)
-
-        card.add(self._table, 1)
-
-        self._empty_hint = muted('Todavía no hay reglas en este perfil.')
-        card.add(self._empty_hint)
-        return card
 
     # Profiles
 
@@ -561,16 +590,23 @@ class ReplacerView(QWidget):
         self._table.setRowCount(0)
         for rule in self._rules:
             self._append_row(rule)
+        self._refresh_table_title()
+        has_rules = bool(self._rules)
+        self._table.setVisible(has_rules)
+        self._empty_state.setVisible(not has_rules)
+        for button in (self._enable_all, self._disable_all, self._clear_all):
+            button.setEnabled(has_rules)
+        self._apply_filter()
+
+    def _refresh_table_title(self) -> None:
         active = sum(1 for rule in self._rules if rule.enabled)
         self._table_title.setText(f'Reglas · {active}/{len(self._rules)} activas')
-        self._empty_hint.setVisible(not self._rules)
-        self._apply_filter()
 
     def _append_row(self, rule: ReplacementRule) -> None:
         row = self._table.rowCount()
         self._table.insertRow(row)
 
-        toggle = QCheckBox()
+        toggle = Switch()
         toggle.setChecked(rule.enabled)
         toggle.setToolTip('Activar o desactivar esta regla')
         toggle.toggled.connect(lambda checked, rule_id=rule.rule_id: self._toggle(rule_id, checked))
@@ -589,6 +625,7 @@ class ReplacerView(QWidget):
         replacement_text = 'sin objeto' if rule.removes else str(rule.replacement_id)
         replacement_item = QTableWidgetItem(replacement_text)
         if rule.removes:
+            replacement_item.setIcon(icons.icon('alert', 14, '#fbbf24'))
             replacement_item.setToolTip(
                 'Esta regla viene de una versión anterior: escribir en la caché '
                 'cambia un objeto por otro, no lo quita. Editala y poné una ID nueva.'
@@ -601,19 +638,20 @@ class ReplacerView(QWidget):
         actions_layout.setSpacing(4)
         actions_layout.addStretch(1)
 
-        edit_button = QPushButton('✎')
-        edit_button.setObjectName('RowAction')
-        edit_button.setFixedSize(30, 26)
-        edit_button.setToolTip('Editar la regla')
-        edit_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        edit_button = icon_button(
+            'pencil', 'Editar la regla', size=28, glyph=15, object_name='RowAction'
+        )
         edit_button.clicked.connect(lambda _=False, rule_id=rule.rule_id: self._start_edit(rule_id))
         actions_layout.addWidget(edit_button)
 
-        delete_button = QPushButton('✕')
-        delete_button.setObjectName('RowDelete')
-        delete_button.setFixedSize(30, 26)
-        delete_button.setToolTip('Borrar la regla')
-        delete_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        delete_button = icon_button(
+            'trash',
+            'Borrar la regla',
+            size=28,
+            glyph=15,
+            object_name='RowDelete',
+            color='#f87171',
+        )
         delete_button.clicked.connect(lambda _=False, rule_id=rule.rule_id: self._delete(rule_id))
         actions_layout.addWidget(delete_button)
 
@@ -640,8 +678,7 @@ class ReplacerView(QWidget):
             return
         self._rules[index] = dataclasses.replace(self._rules[index], enabled=enabled)
         self._config.set_rules(self.current_profile, self._rules)
-        active = sum(1 for rule in self._rules if rule.enabled)
-        self._table_title.setText(f'Reglas · {active}/{len(self._rules)} activas')
+        self._refresh_table_title()
         self.rules_changed.emit()
 
     def _delete(self, rule_id: str) -> None:
@@ -691,6 +728,7 @@ class ReplacerView(QWidget):
         self._target_input.setText(str(rule.target_id))
         self._replacement_input.setText('' if rule.removes else str(rule.replacement_id))
         self._commit_button.setText('Guardar')
+        self._commit_button.setIcon(icons.icon('check', 15, '#0b0b12'))
         self._cancel_button.setVisible(True)
         self._editor_hint.setText('Editando una regla existente.')
         self._target_input.setFocus()
@@ -701,6 +739,7 @@ class ReplacerView(QWidget):
         self._target_input.clear()
         self._replacement_input.clear()
         self._commit_button.setText('Añadir')
+        self._commit_button.setIcon(icons.icon('plus', 15, '#0b0b12'))
         self._cancel_button.setVisible(False)
         self._editor_hint.clear()
 
