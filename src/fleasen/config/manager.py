@@ -47,6 +47,9 @@ DEFAULT_SETTINGS: Final[dict[str, Any]] = {
     'glass_opacity': 72,
     'glass_blur': True,
     'reduce_motion': False,
+    'background_picture': True,
+    'background_dim': 68,
+    'snow_enabled': True,
     # Replacement profiles
     'active_profile': DEFAULT_PROFILE_NAME,
     'enabled_profiles': [DEFAULT_PROFILE_NAME],
@@ -367,6 +370,32 @@ class ConfigManager:
     @upstream_transport_mode.setter
     def upstream_transport_mode(self, value: str) -> None:
         self._set('upstream_transport_mode', str(value))
+
+    @property
+    def background_picture(self) -> bool:
+        return bool(self._get('background_picture'))
+
+    @background_picture.setter
+    def background_picture(self, value: bool) -> None:
+        self._set('background_picture', bool(value))
+
+    @property
+    def background_dim(self) -> int:
+        value = self._get('background_dim')
+        number = value if isinstance(value, int) and not isinstance(value, bool) else 68
+        return max(0, min(100, number))
+
+    @background_dim.setter
+    def background_dim(self, value: int) -> None:
+        self._set('background_dim', max(0, min(100, int(value))))
+
+    @property
+    def snow_enabled(self) -> bool:
+        return bool(self._get('snow_enabled'))
+
+    @snow_enabled.setter
+    def snow_enabled(self, value: bool) -> None:
+        self._set('snow_enabled', bool(value))
 
     @property
     def tunnel_only_mode(self) -> bool:

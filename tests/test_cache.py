@@ -1,0 +1,189 @@
+"""The cache-based replacer: entry format, store and swapper."""
+
+from __future__ import annotations
+
+import sqlite3
+import struct
+from typing import TYPE_CHECKING
+
+import pytest
+
+from fleasen.cache import (
+    CacheEntry,
+    EntryFormatError,
+    RobloxCache,
+    parse_entry,
+)
+from fleasen.cache.entry import ENTRY_MAGIC
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _entry(body: bytes, *, url: str = '', headers: bytes = b'') -> CacheEntry:
+    return CacheEntry(
+        version=2,
+        url=url,
+        status=200,
+        headers=headers,
+        body=body,
+        unknown_third=0,
+        checksum=0xDEADBEEF,
+        unknown_sixth=0,
+    )
+
+
+def _make_cache(tmp_path: Path) -> RobloxCache:
+    db_path = tmp_path / 'rbx-storage.db'
+    store_dir = tmp_path / 'rbx-storage'
+    store_dir.mkdir()
+    connection = sqlite3.connect(db_path)
+    connection.execute(
+        'create table files (id BLOB PRIMARY KEY NOT NULL, content BLOB, '
+        'size INTEGER DEFAULT 0 NOT NULL, hits INTEGER DEFAULT 0 NOT NULL, '
+        'atime INTEGER DEFAULT 0 NOT NULL, category INTEGER DEFAULT 0 NOT NULL, '
+        'score INTEGER DEFAULT 0 NOT NULL, ttl INTEGER DEFAULT 0 NOT NULL)'
+    )
+    connection.commit()
+    connection.close()
+    return RobloxCache(db_path, store_dir)
+
+
+def _insert(cache: RobloxCache, key: bytes, entry: CacheEntry, *, inline: bool) -> None:
+    raw = entry.to_bytes()
+    connection = sqlite3.connect(cache.db_path)
+    if inline:
+        connection.execute(
+            'insert into files (id, content, size, category) values (?, ?, ?, 10)',
+            (sqlite3.Binary(key), sqlite3.Binary(raw), len(raw)),
+        )
+    else:
+        path = cache.path_for(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        connection.execute(
+            'insert into files (id, content, size, category) values (?, NULL, ?, 10)',
+            (sqlite3.Binary(key), len(raw)),
+        )
+    connection.commit()
+    connection.close()
+
+
+# Entry format
+
+
+def test_an_entry_survives_a_round_trip_byte_for_byte() -> None:
+    entry = _entry(
+        b'\x89PNG\r\n\x1a\n' + bytes(range(256)), url='https://example/x', headers=b'a: b\r\n'
+    )
+    assert parse_entry(entry.to_bytes()) == entry
+    assert parse_entry(entry.to_bytes()).to_bytes() == entry.to_bytes()
+
+
+def test_the_declared_body_length_follows_the_body() -> None:
+    raw = _entry(b'0123456789').to_bytes()
+    url_len = struct.unpack_from('<I', raw, 8)[0]
+    body_len = struct.unpack_from('<I', raw, 12 + url_len + 1 + 12)[0]
+    assert body_len == 10
+    assert parse_entry(raw).total_size == len(raw)
+
+
+def test_replacing_the_body_keeps_every_other_field() -> None:
+    original = _entry(b'old body', url='https://example/x', headers=b'h: v\r\n')
+    swapped = original.with_body(b'a much longer new body')
+
+    assert swapped.body == b'a much longer new body'
+    assert swapped.url == original.url
+    assert swapped.status == original.status
+    assert swapped.headers == original.headers
+    assert swapped.checksum == original.checksum
+    assert parse_entry(swapped.to_bytes()).body == b'a much longer new body'
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        b'',
+        b'RBX',
+        b'NOPE\x02\x00\x00\x00\x00\x00\x00\x00',
+        ENTRY_MAGIC + b'\x02\x00\x00\x00\xff\xff\x00\x00',
+    ],
+)
+def test_a_blob_that_is_not_an_entry_is_refused(raw: bytes) -> None:
+    with pytest.raises(EntryFormatError):
+        parse_entry(raw)
+
+
+# Store
+
+
+def test_an_entry_is_found_by_the_bytes_it_holds(tmp_path: Path) -> None:
+    cache = _make_cache(tmp_path)
+    body = b'the exact bytes of an asset' * 7
+    key = bytes.fromhex('11' * 16)
+    _insert(cache, key, _entry(body), inline=True)
+
+    cache.open()
+    slot = cache.find_by_body(body)
+    assert slot is not None
+    assert slot.key == key
+    assert cache.find_by_body(b'different bytes entirely') is None
+    cache.close()
+
+
+def test_writing_a_body_updates_the_inline_entry_and_its_size(tmp_path: Path) -> None:
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('22' * 16)
+    _insert(cache, key, _entry(b'short'), inline=True)
+
+    cache.open(writable=True)
+    slot = cache.find_by_body(b'short')
+    assert slot is not None
+    written = cache.write_body(slot, b'a considerably longer replacement body')
+    cache.close()
+
+    cache.open()
+    row = cache.connection.execute(
+        'select size, length(content) from files where id = ?', (key,)
+    ).fetchone()
+    assert int(row[0]) == written
+    assert int(row[1]) == written
+    reread = cache.read_slot(key, size=written, category=10)
+    assert reread is not None
+    assert reread.entry.body == b'a considerably longer replacement body'
+    cache.close()
+
+
+def test_writing_a_body_updates_a_file_resident_entry(tmp_path: Path) -> None:
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('33' * 16)
+    _insert(cache, key, _entry(b'original file body'), inline=False)
+
+    cache.open(writable=True)
+    slot = cache.find_by_body(b'original file body')
+    assert slot is not None
+    assert slot.inline is False
+    cache.write_body(slot, b'new file body')
+    cache.close()
+
+    path = cache.path_for(key)
+    assert parse_entry(path.read_bytes()).body == b'new file body'
+    assert not list(path.parent.glob('*.fleasen-tmp'))
+
+
+def test_a_backup_is_written_once_and_holds_the_original(tmp_path: Path) -> None:
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('44' * 16)
+    _insert(cache, key, _entry(b'before'), inline=True)
+    backups = tmp_path / 'backups'
+
+    cache.open(writable=True)
+    slot = cache.find_by_body(b'before')
+    assert slot is not None
+    first = cache.backup_slot(slot, backups)
+    cache.write_body(slot, b'after')
+    second = cache.backup_slot(slot, backups)
+    cache.close()
+
+    assert first == second
+    assert parse_entry(first.read_bytes()).body == b'before'

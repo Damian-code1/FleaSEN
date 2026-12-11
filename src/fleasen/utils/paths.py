@@ -22,6 +22,7 @@ __all__ = [
     'STORAGE_DB',
     'STORAGE_DB_GDK',
     'USER_HOME',
+    'get_asset_path',
     'get_icon_path',
 ]
 
@@ -72,10 +73,19 @@ LOG_FILE = LOGS_DIR / 'fleasen.log'
 PROXY_CA_DIR = CONFIG_DIR / 'proxy_ca'
 
 
-def get_icon_path() -> Path | None:
-    """Return the bundled application icon, or ``None`` when it is missing."""
+def get_asset_path(filename: str) -> Path | None:
+    """Return a bundled asset by name, or ``None`` when it is missing.
+
+    Works the same from a source checkout and from the frozen build, where
+    PyInstaller unpacks the assets beside ``sys._MEIPASS``.
+    """
     base = Path(getattr(sys, '_MEIPASS', Path(__file__).parent.parent))
-    for candidate in (base / 'assets' / ICON_FILENAME, base / ICON_FILENAME):
+    for candidate in (base / 'assets' / filename, base / filename):
         if candidate.exists():
             return candidate
     return None
+
+
+def get_icon_path() -> Path | None:
+    """Return the bundled application icon, or ``None`` when it is missing."""
+    return get_asset_path(ICON_FILENAME)

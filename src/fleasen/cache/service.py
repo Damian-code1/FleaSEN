@@ -1,0 +1,102 @@
+"""Ties the configuration, the session cookie and the cache together.
+
+The cookie lives here and nowhere else: it is held in memory for as long
+as FleaSEN is open, never written to the settings file, never logged, and
+never sent anywhere but roblox.com.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ..utils import STORAGE_DB, log_buffer
+from ..utils.paths import CONFIG_DIR, LOCAL_APPDATA
+from .roblox_api import RobloxAssetClient, looks_like_roblosecurity
+from .store import RobloxCache
+from .swapper import CacheSwapper
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from ..config import ConfigManager
+    from .swapper import SwapResult
+
+__all__ = ['SwapService']
+
+_BACKUP_DIR_NAME = 'cache-backups'
+
+
+class SwapService:
+    """Applies the active profile's rules to the Roblox cache."""
+
+    def __init__(self, config: ConfigManager) -> None:
+        self._config = config
+        self._client = RobloxAssetClient()
+        self._cache = RobloxCache(STORAGE_DB, LOCAL_APPDATA / 'Roblox' / 'rbx-storage')
+
+    # Session cookie
+
+    @property
+    def has_cookie(self) -> bool:
+        """Return True when a session cookie is loaded for this run."""
+        return self._client.has_cookie
+
+    def set_cookie(self, cookie: str) -> bool:
+        """Hold *cookie* in memory, and say whether it looks like one.
+
+        The value is never stored on disk and never written to the log;
+        only whether one is present is ever reported.
+        """
+        self._client.set_cookie(cookie)
+        valid = looks_like_roblosecurity(cookie)
+        log_buffer.log(
+            'Swap',
+            'Session cookie loaded for this run'
+            if valid
+            else 'Session cookie cleared or not recognised',
+        )
+        return valid
+
+    # Cache
+
+    @property
+    def backup_dir(self) -> Path:
+        """Return where original cache entries are kept before a swap."""
+        return CONFIG_DIR / _BACKUP_DIR_NAME
+
+    def cache_available(self) -> bool:
+        """Return True when this machine has a Roblox cache to work with."""
+        return self._cache.exists()
+
+    def cached_entries(self) -> int:
+        """Return how many entries the Roblox cache holds, or 0."""
+        if not self._cache.exists():
+            return 0
+        try:
+            self._cache.open()
+            return self._cache.entry_count()
+        except Exception:
+            return 0
+        finally:
+            self._cache.close()
+
+    # Work
+
+    def apply_active_profile(self, *, progress: Callable[[str], None] | None = None) -> SwapResult:
+        """Apply every enabled rule of the active profile."""
+        rules = self._config.get_rules(self._config.active_profile)
+        swapper = CacheSwapper(self._client, self._cache, self.backup_dir)
+        try:
+            return swapper.apply(rules, progress=progress)
+        finally:
+            swapper.forget_downloads()
+            self._cache.close()
+
+    def restore(self) -> int:
+        """Undo every swap this machine still has a backup for."""
+        swapper = CacheSwapper(self._client, self._cache, self.backup_dir)
+        try:
+            return swapper.restore_all()
+        finally:
+            self._cache.close()

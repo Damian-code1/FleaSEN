@@ -3,7 +3,10 @@
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
-datas = [('src/fleasen/assets/fleasen.ico', 'assets')]
+datas = [
+    ('src/fleasen/assets/fleasen.ico', 'assets'),
+    ('src/fleasen/assets/background.png', 'assets'),
+]
 # The version is read back through importlib.metadata at runtime.
 datas += copy_metadata('fleasen')
 

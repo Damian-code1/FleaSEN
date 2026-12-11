@@ -189,6 +189,11 @@ class Dashboard(GlassWindow):
         """Rebuild the stylesheet and the window backdrop from the settings."""
         self.setStyleSheet(build_stylesheet(self._config.accent, self._config.glass_opacity))
         self.refresh_glass(glass_tint(self._config.glass_opacity), blur=self._config.glass_blur)
+        self.backdrop.configure(
+            picture=self._config.background_picture,
+            snow=self._config.snow_enabled and not self._config.reduce_motion,
+            dim=self._config.background_dim,
+        )
         self.update()
 
     def show_page(self, index: int) -> None:

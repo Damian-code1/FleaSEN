@@ -6,7 +6,7 @@ import dataclasses
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -28,8 +28,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..cache import SwapService, SwapStatus
 from ..config import ReplacementRule, is_valid_profile_name, new_rule_id, parse_asset_id
 from ..utils import log_buffer
+from ..utils.threading import run_in_thread
 from .glass import Card, heading, muted
 
 if TYPE_CHECKING:
@@ -44,6 +46,13 @@ _COL_REPLACEMENT: Final = 3
 _COL_ACTIONS: Final = 4
 
 
+class _SwapBridge(QObject):
+    """Carries a finished swap run back to the Qt thread."""
+
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+
 class ReplacerView(QWidget):
     """Edit the local asset swaps of the active profile."""
 
@@ -52,6 +61,10 @@ class ReplacerView(QWidget):
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._config = config
+        self._swaps = SwapService(config)
+        self._bridge = _SwapBridge()
+        self._bridge.done.connect(self._on_swap_done)
+        self._bridge.failed.connect(self._on_swap_failed)
         self._rules: list[ReplacementRule] = []
         self._editing_id: str | None = None
         self._loading = False
@@ -60,6 +73,7 @@ class ReplacerView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)
 
+        layout.addWidget(self._build_apply_card())
         layout.addWidget(self._build_profile_card())
         layout.addWidget(self._build_editor_card())
         layout.addWidget(self._build_table_card(), 1)
@@ -67,6 +81,116 @@ class ReplacerView(QWidget):
         self.reload()
 
     # Construction
+
+    def _build_apply_card(self) -> QWidget:
+        """Build the card that holds the session cookie and the apply button."""
+        card = Card()
+        card.add(heading('Aplicar al Roblox de esta máquina', sub=True))
+        card.add(
+            muted(
+                'FleaSEN escribe el item nuevo dentro de la caché de Roblox. '
+                'Cerrá Roblox antes de aplicar.'
+            )
+        )
+
+        cookie_row = QHBoxLayout()
+        cookie_row.setSpacing(8)
+        self._cookie_input = QLineEdit()
+        self._cookie_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self._cookie_input.setPlaceholderText('Pegá acá tu cookie .ROBLOSECURITY')
+        self._cookie_input.setToolTip(
+            'Se guarda sólo en memoria mientras FleaSEN esté abierto: '
+            'nunca se escribe en disco ni en el registro'
+        )
+        cookie_row.addWidget(self._cookie_input, 1)
+
+        use_cookie = QPushButton('Usar cookie')
+        use_cookie.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        use_cookie.clicked.connect(self._on_cookie_entered)
+        cookie_row.addWidget(use_cookie)
+        card.body.addLayout(cookie_row)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self._apply_button = QPushButton('Aplicar reemplazos')
+        self._apply_button.setObjectName('Primary')
+        self._apply_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._apply_button.clicked.connect(self._on_apply)
+        actions.addWidget(self._apply_button)
+
+        self._restore_button = QPushButton('Deshacer todo')
+        self._restore_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._restore_button.setToolTip('Devuelve cada entrada de la caché a sus bytes originales')
+        self._restore_button.clicked.connect(self._on_restore)
+        actions.addWidget(self._restore_button)
+        actions.addStretch(1)
+        card.body.addLayout(actions)
+
+        self._apply_status = muted('Sin cookie cargada.')
+        self._apply_status.setWordWrap(True)
+        card.add(self._apply_status)
+        return card
+
+    # Applying
+
+    def _on_cookie_entered(self) -> None:
+        recognised = self._swaps.set_cookie(self._cookie_input.text())
+        self._cookie_input.clear()
+        self._apply_status.setText(
+            'Cookie cargada para esta sesión.'
+            if recognised
+            else 'Eso no parece una cookie .ROBLOSECURITY. Volvé a pegarla entera.'
+        )
+
+    def _on_apply(self) -> None:
+        if not self._swaps.has_cookie:
+            self._apply_status.setText('Pegá tu cookie primero: sin sesión Roblox responde 401.')
+            return
+        if not self._swaps.cache_available():
+            self._apply_status.setText('No encuentro la caché de Roblox en esta máquina.')
+            return
+
+        self._apply_button.setEnabled(False)
+        self._apply_status.setText('Resolviendo ids y escribiendo en la caché…')
+
+        @run_in_thread
+        def work() -> None:
+            try:
+                result = self._swaps.apply_active_profile()
+            except Exception as exc:
+                self._bridge.failed.emit(f'{type(exc).__name__}: {exc}')
+            else:
+                self._bridge.done.emit(result)
+
+        work()
+
+    def _on_swap_done(self, result: object) -> None:
+        self._apply_button.setEnabled(True)
+        outcomes = getattr(result, 'outcomes', ())
+        applied = getattr(result, 'applied', 0)
+        not_cached = getattr(result, 'not_cached', 0)
+        failed = getattr(result, 'failed', 0)
+        lines = [
+            f'{applied} aplicados · {not_cached} esperando una primera carga · {failed} fallidos'
+        ]
+        lines.extend(
+            f'{outcome.target_id} → {outcome.replacement_id}: {outcome.detail}'
+            for outcome in outcomes
+            if outcome.status is not SwapStatus.APPLIED
+        )
+        self._apply_status.setText('\n'.join(lines))
+
+    def _on_swap_failed(self, message: str) -> None:
+        self._apply_button.setEnabled(True)
+        self._apply_status.setText(message)
+
+    def _on_restore(self) -> None:
+        restored = self._swaps.restore()
+        self._apply_status.setText(
+            f'{restored} entradas devueltas a sus bytes originales.'
+            if restored
+            else 'No había nada que deshacer.'
+        )
 
     def _build_profile_card(self) -> QWidget:
         card = Card(tight=True)

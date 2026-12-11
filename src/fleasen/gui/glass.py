@@ -20,8 +20,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .backdrop import Backdrop
+
 if TYPE_CHECKING:
-    from PyQt6.QtGui import QMouseEvent, QPaintEvent, QShowEvent
+    from PyQt6.QtGui import QMouseEvent, QPaintEvent, QResizeEvent, QShowEvent
 
 __all__ = [
     'Card',
@@ -334,6 +336,11 @@ class GlassWindow(QWidget):
         self.frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         outer.addWidget(self.frame)
 
+        # Painted behind every page: the picture, its veil and the snow.
+        self.backdrop = Backdrop(self.frame)
+        self.backdrop.setGeometry(self.frame.rect())
+        self.backdrop.lower()
+
         self.content = QVBoxLayout(self.frame)
         self.content.setContentsMargins(0, 0, 0, 0)
         self.content.setSpacing(0)
@@ -344,6 +351,10 @@ class GlassWindow(QWidget):
         super().showEvent(a0)
         self.refresh_glass(self._tint, blur=self._blur)
         apply_rounded_corners(self)
+
+    def resizeEvent(self, a0: QResizeEvent | None) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(a0)
+        self.backdrop.setGeometry(self.frame.rect())
 
     def refresh_glass(self, tint: tuple[int, int, int, int], *, blur: bool) -> None:
         """Reapply the backdrop with a new tint, or turn it off."""

@@ -1,0 +1,245 @@
+"""Swap one asset's bytes for another's inside Roblox's own cache.
+
+The whole method, with no proxy anywhere in it:
+
+1. Ask Roblox where the item you are wearing lives and download its bytes.
+2. Find the entry in your cache that holds exactly those bytes.
+3. Download the replacement's bytes and write them into that entry.
+4. Roblox loads the first id, reads its cache, and gets the second item.
+
+Step 2 is why nothing has to be reverse engineered: the entry is found by
+what it already contains. The cost is that the item has to have been
+downloaded at least once, so an id that was never loaded in game reports
+``not_cached`` instead of being swapped.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING
+
+from ..utils import log_buffer
+from .roblox_api import AssetResolutionError
+from .store import CacheLockedError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+    from pathlib import Path
+
+    from ..config import ReplacementRule
+    from .roblox_api import RobloxAssetClient
+    from .store import RobloxCache
+
+__all__ = ['CacheSwapper', 'SwapOutcome', 'SwapResult', 'SwapStatus']
+
+
+class SwapStatus(Enum):
+    """What happened to one replacement rule."""
+
+    APPLIED = 'applied'
+    ALREADY_APPLIED = 'already_applied'
+    NOT_CACHED = 'not_cached'
+    FAILED = 'failed'
+
+
+@dataclass(slots=True, frozen=True)
+class SwapOutcome:
+    """The result of applying a single rule."""
+
+    rule_id: str
+    label: str
+    target_id: int
+    replacement_id: int
+    status: SwapStatus
+    detail: str
+
+    @property
+    def ok(self) -> bool:
+        """Return True when the rule is in effect after this run."""
+        return self.status in {SwapStatus.APPLIED, SwapStatus.ALREADY_APPLIED}
+
+
+@dataclass(slots=True, frozen=True)
+class SwapResult:
+    """Everything one apply-run produced."""
+
+    outcomes: Sequence[SwapOutcome]
+    elapsed: float
+
+    @property
+    def applied(self) -> int:
+        """Return how many rules are in effect."""
+        return sum(1 for outcome in self.outcomes if outcome.ok)
+
+    @property
+    def not_cached(self) -> int:
+        """Return how many rules need the item to be loaded in game first."""
+        return sum(1 for o in self.outcomes if o.status is SwapStatus.NOT_CACHED)
+
+    @property
+    def failed(self) -> int:
+        """Return how many rules could not be applied at all."""
+        return sum(1 for o in self.outcomes if o.status is SwapStatus.FAILED)
+
+
+class CacheSwapper:
+    """Applies replacement rules by rewriting Roblox's cache entries."""
+
+    def __init__(
+        self,
+        client: RobloxAssetClient,
+        cache: RobloxCache,
+        backup_dir: Path,
+    ) -> None:
+        self._client = client
+        self._cache = cache
+        self._backup_dir = backup_dir
+        self._bodies: dict[int, bytes] = {}
+
+    def _body_of(self, asset_id: int) -> bytes:
+        """Return the bytes Roblox serves for *asset_id*, downloading once."""
+        cached = self._bodies.get(asset_id)
+        if cached is not None:
+            return cached
+        location = self._client.resolve(asset_id)
+        body = self._client.download(location)
+        self._bodies[asset_id] = body
+        return body
+
+    def forget_downloads(self) -> None:
+        """Drop the downloaded bodies held for this session."""
+        self._bodies.clear()
+
+    def apply(
+        self,
+        rules: Iterable[ReplacementRule],
+        *,
+        progress: Callable[[str], None] | None = None,
+    ) -> SwapResult:
+        """Apply every enabled rule and report what became of each one."""
+        started = time.monotonic()
+        outcomes: list[SwapOutcome] = []
+
+        wanted = [rule for rule in rules if rule.enabled and not rule.removes]
+        if not wanted:
+            return SwapResult(outcomes=(), elapsed=0.0)
+
+        try:
+            self._cache.open(writable=True)
+        except CacheLockedError as exc:
+            detail = f'{exc}. Close Roblox and apply again.'
+            log_buffer.log('Swap', detail)
+            return SwapResult(
+                outcomes=[
+                    SwapOutcome(
+                        rule_id=rule.rule_id,
+                        label=rule.label,
+                        target_id=rule.target_id,
+                        replacement_id=rule.replacement_id,
+                        status=SwapStatus.FAILED,
+                        detail=detail,
+                    )
+                    for rule in wanted
+                ],
+                elapsed=time.monotonic() - started,
+            )
+
+        for rule in wanted:
+            if progress is not None:
+                progress(rule.label or str(rule.target_id))
+            outcomes.append(self._apply_one(rule))
+
+        elapsed = time.monotonic() - started
+        result = SwapResult(outcomes=outcomes, elapsed=elapsed)
+        log_buffer.log(
+            'Swap',
+            f'{result.applied} applied, {result.not_cached} waiting for a first load, '
+            f'{result.failed} failed in {elapsed:.1f}s',
+        )
+        return result
+
+    def _apply_one(self, rule: ReplacementRule) -> SwapOutcome:
+        def outcome(status: SwapStatus, detail: str) -> SwapOutcome:
+            return SwapOutcome(
+                rule_id=rule.rule_id,
+                label=rule.label,
+                target_id=rule.target_id,
+                replacement_id=rule.replacement_id,
+                status=status,
+                detail=detail,
+            )
+
+        try:
+            replacement_body = self._body_of(rule.replacement_id)
+        except AssetResolutionError as exc:
+            log_buffer.log('Swap', f'{rule.replacement_id}: {exc}')
+            return outcome(SwapStatus.FAILED, str(exc))
+
+        slot = self._cache.find_by_body(replacement_body)
+        if slot is not None:
+            # The replacement's own bytes are already sitting in the slot
+            # the target used: the swap from an earlier run is still live.
+            return outcome(
+                SwapStatus.ALREADY_APPLIED,
+                f'{rule.target_id} already serves {rule.replacement_id}',
+            )
+
+        try:
+            target_body = self._body_of(rule.target_id)
+        except AssetResolutionError as exc:
+            log_buffer.log('Swap', f'{rule.target_id}: {exc}')
+            return outcome(SwapStatus.FAILED, str(exc))
+
+        target_slot = self._cache.find_by_body(target_body)
+        if target_slot is None:
+            return outcome(
+                SwapStatus.NOT_CACHED,
+                f'{rule.target_id} is not in the Roblox cache yet; '
+                f'join once wearing it, close Roblox and apply again',
+            )
+
+        try:
+            self._cache.backup_slot(target_slot, self._backup_dir)
+            written = self._cache.write_body(target_slot, replacement_body)
+        except (OSError, CacheLockedError) as exc:
+            log_buffer.log('Swap', f'{rule.target_id}: write failed: {exc}')
+            return outcome(SwapStatus.FAILED, f'could not write the cache entry: {exc}')
+
+        log_buffer.log(
+            'Swap',
+            f'{rule.target_id} -> {rule.replacement_id} written into cache entry '
+            f'{target_slot.key_hex} ({written} bytes)',
+        )
+        return outcome(
+            SwapStatus.APPLIED,
+            f'{len(replacement_body)} bytes written into entry {target_slot.key_hex[:12]}',
+        )
+
+    def restore_all(self) -> int:
+        """Put every backed-up entry back and return how many were restored."""
+        from .entry import EntryFormatError, parse_entry
+
+        if not self._backup_dir.exists():
+            return 0
+        self._cache.open(writable=True)
+        restored = 0
+        for backup in sorted(self._backup_dir.glob('*.rbxh')):
+            try:
+                raw = backup.read_bytes()
+                entry = parse_entry(raw)
+            except OSError, EntryFormatError:
+                continue
+            key = bytes.fromhex(backup.stem)
+            slot = self._cache.read_slot(key, size=len(raw), category=0)
+            if slot is None:
+                continue
+            try:
+                self._cache.write_body(slot, entry.body)
+            except OSError:
+                continue
+            restored += 1
+            backup.unlink(missing_ok=True)
+        log_buffer.log('Swap', f'Restored {restored} cache entries to their original bytes')
+        return restored

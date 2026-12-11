@@ -52,9 +52,10 @@ ACCENTS: Final[tuple[Accent, ...]] = (
 _DEFAULT_ACCENT: Final = ACCENTS[0]
 
 # Base surface, in the order: window backdrop, raised card, hovered card.
-_SURFACE: Final = (14, 15, 22)
-_TEXT: Final = '#e9e9f2'
-_TEXT_MUTED: Final = '#aeaec6'
+_SURFACE: Final = (10, 10, 14)
+_TEXT: Final = '#f6f6f8'
+_TEXT_MUTED: Final = '#b4b5bb'
+_TEXT_FAINT: Final = '#7c7d84'
 _DANGER: Final = '#f87171'
 _SUCCESS: Final = '#4ade80'
 
@@ -81,8 +82,15 @@ def glass_tint(opacity: int) -> tuple[int, int, int, int]:
 
 
 def _surface(alpha: float) -> str:
+    """Return a panel fill: dark glass over whatever is behind it."""
     red, green, blue = _SURFACE
-    return f'rgba({red + 10}, {green + 10}, {blue + 16}, {alpha:.3f})'
+    return f'rgba({red + 3}, {green + 3}, {blue + 7}, {alpha:.3f})'
+
+
+def _shade(alpha: float) -> str:
+    """Return the dark veil used by the window frame itself."""
+    red, green, blue = _SURFACE
+    return f'rgba({red}, {green}, {blue}, {alpha:.3f})'
 
 
 def build_stylesheet(accent_key: str, opacity: int) -> str:
@@ -97,10 +105,16 @@ def build_stylesheet(accent_key: str, opacity: int) -> str:
         desktop through the frosted panels.
     """
     accent = accent_for(accent_key)
-    card = max(0.18, min(0.92, opacity / 100 * 0.55))
-    card_hover = min(0.96, card + 0.08)
-    stroke = 'rgba(255, 255, 255, 0.10)'
-    stroke_strong = 'rgba(255, 255, 255, 0.18)'
+    # Panels are dark glass rather than a white film: the backdrop picture
+    # is a photograph, and a white film over it leaves text sitting on
+    # whatever happens to be behind that part of the image. Dark glass
+    # keeps every label readable while the picture still shows at the
+    # window edges, between the cards and through the panels themselves.
+    card = 0.52
+    card_hover = 0.60
+    frame = max(0.06, min(0.70, opacity / 100 * 0.38))
+    stroke = 'rgba(255, 255, 255, 0.13)'
+    stroke_strong = 'rgba(255, 255, 255, 0.22)'
 
     return f"""
     * {{
@@ -115,8 +129,8 @@ def build_stylesheet(accent_key: str, opacity: int) -> str:
     }}
 
     QWidget#GlassFrame {{
-        background: {_surface(card * 0.72)};
-        border: 1px solid {stroke};
+        background: {_shade(frame)};
+        border: 1px solid {stroke_strong};
         border-radius: 18px;
     }}
 
@@ -202,7 +216,7 @@ def build_stylesheet(accent_key: str, opacity: int) -> str:
         background: {_surface(card_hover)};
     }}
     QWidget#CardTight {{
-        background: {_surface(card * 0.8)};
+        background: {_surface(card * 0.75)};
         border: 1px solid {stroke};
         border-radius: 12px;
     }}

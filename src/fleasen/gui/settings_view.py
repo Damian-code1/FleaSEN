@@ -201,6 +201,36 @@ class SettingsView(QWidget):
         )
         self._glass_blur.toggled.connect(self._on_blur_changed)
 
+        self._background_picture = self._toggle(
+            card,
+            'Fondo con imagen',
+            'Usa la imagen de fondo que trae FleaSEN detrás de todo',
+        )
+        self._background_picture.toggled.connect(
+            lambda value: self._store_appearance('background_picture', value)
+        )
+
+        self._snow = self._toggle(
+            card,
+            'Nieve cayendo',
+            'Partículas ligeras sobre el fondo; se detienen solas cuando la ventana no se ve',
+        )
+        self._snow.toggled.connect(lambda value: self._store_appearance('snow_enabled', value))
+
+        self._dim = QSlider(Qt.Orientation.Horizontal)
+        self._dim.setRange(0, 100)
+        self._dim_value = muted('68%')
+        self._dim_value.setMinimumWidth(44)
+        self._dim.valueChanged.connect(self._on_dim_changed)
+        dim_row = QHBoxLayout()
+        dim_row.setSpacing(10)
+        dim_label = QLabel('Oscurecer el fondo')
+        dim_label.setMinimumWidth(190)
+        dim_row.addWidget(dim_label)
+        dim_row.addWidget(self._dim, 1)
+        dim_row.addWidget(self._dim_value)
+        card.body.addLayout(dim_row)
+
         self._reduce_motion = self._toggle(
             card,
             'Reducir animaciones',
@@ -364,6 +394,10 @@ class SettingsView(QWidget):
             self._opacity_value.setText(f'{config.glass_opacity}%')
             self._glass_blur.setChecked(config.glass_blur)
             self._reduce_motion.setChecked(config.reduce_motion)
+            self._background_picture.setChecked(config.background_picture)
+            self._snow.setChecked(config.snow_enabled)
+            self._dim.setValue(config.background_dim)
+            self._dim_value.setText(f'{config.background_dim}%')
 
             self._open_dashboard.setChecked(config.open_dashboard_on_launch)
             self._close_to_tray.setChecked(config.close_to_tray)
@@ -406,6 +440,19 @@ class SettingsView(QWidget):
         if self._loading:
             return
         self._config.glass_blur = value
+        self.appearance_changed.emit()
+
+    def _store_appearance(self, key: str, value: object) -> None:
+        if self._loading:
+            return
+        setattr(self._config, key, value)
+        self.appearance_changed.emit()
+
+    def _on_dim_changed(self, value: int) -> None:
+        self._dim_value.setText(f'{value}%')
+        if self._loading:
+            return
+        self._config.background_dim = value
         self.appearance_changed.emit()
 
     def _on_transport_changed(self) -> None:
