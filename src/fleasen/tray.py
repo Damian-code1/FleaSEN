@@ -21,7 +21,7 @@ class TrayIcon(QSystemTrayIcon):
 
     show_window_requested = pyqtSignal()
     page_requested = pyqtSignal(int)
-    proxy_toggle_requested = pyqtSignal()
+    apply_requested = pyqtSignal()
     quit_requested = pyqtSignal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -51,9 +51,9 @@ class TrayIcon(QSystemTrayIcon):
 
         menu.addSeparator()
 
-        self._proxy_action = QAction('Apagar el proxy', menu)
-        self._proxy_action.triggered.connect(self.proxy_toggle_requested.emit)
-        menu.addAction(self._proxy_action)
+        apply_action = QAction('Aplicar reemplazos', menu)
+        apply_action.triggered.connect(self.apply_requested.emit)
+        menu.addAction(apply_action)
 
         menu.addSeparator()
 
@@ -71,12 +71,6 @@ class TrayIcon(QSystemTrayIcon):
             QSystemTrayIcon.ActivationReason.DoubleClick,
         }:
             self.show_window_requested.emit()
-
-    def set_proxy_running(self, running: bool) -> None:
-        """Keep the menu entry and the tooltip in step with the proxy."""
-        self._proxy_action.setText('Apagar el proxy' if running else 'Encender el proxy')
-        state = 'interceptando' if running else 'apagado'
-        self.setToolTip(f'{APP_NAME} — {state}')
 
     def notify(self, title: str, message: str) -> None:
         """Show a short tray notification."""

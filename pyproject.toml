@@ -10,11 +10,8 @@ readme = 'README.md'
 requires-python = '>=3.14'
 dependencies = [
     "pyqt6>=6.9,<6.10",
-    'cryptography>=49',
-    'certifi>=2024.7.4',
     'packaging>=26.2',
     'pywin32>=307',
-    'zstandard>=0.21.0',
 ]
 
 [project.urls]
@@ -89,18 +86,9 @@ ignore = [
 # Modules inherited from the project this one derives from. They are kept as
 # they were received apart from the strip-down and the rename, so they are not
 # held to the rules written for the code added here.
-'src/fleasen/proxy/env_lifecycle.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'line-too-long', 'PLW', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import']
-'src/fleasen/proxy/master.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'escape-sequence-in-docstring', 'exception-class-without-error-suffix', 'line-too-long', 'ISC', 'literal-membership', 'multiple-with-statements', 'os-path-join', 'PLW', 'S', 'suppressible-exception', 'too-many-nested-blocks', 'TRY', 'typing-only-standard-library-import']
-'src/fleasen/proxy/roblox_metadata.py' = ['ANN', 'complex-structure', 'line-too-long', 'literal-membership', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'UP']
-'src/fleasen/proxy/server.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'line-too-long', 'ISC', 'literal-membership', 'PLW', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import']
-'src/fleasen/proxy/upstream.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'line-too-long', 'PLW', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'unused-method-parameter', 'UP']
-'src/fleasen/proxy/windows_proxy.py' = ['ANN', 'complex-structure', 'line-too-long', 'S', 'subprocess-run-without-check', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'UP']
-'src/fleasen/utils/certs.py' = ['ANN', 'complex-structure', 'line-too-long', 'non-lowercase-variable-in-function', 'S', 'suppressible-exception', 'too-many-statements-in-try-clause', 'TRY', 'typing-only-standard-library-import', 'unconventional-import-alias', 'UP']
-'src/fleasen/utils/http.py' = ['ANN', 'complex-structure', 'line-too-long', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'UP']
 'src/fleasen/utils/logging.py' = ['ANN', 'call-datetime-now-without-tzinfo', 'S', 'suppressible-exception', 'typing-only-standard-library-import', 'UP']
 'src/fleasen/utils/platform_windows.py' = ['ANN', 'complex-structure', 'function-uses-loop-variable', 'if-else-assignment-to-same-variable', 'line-too-long', 'ISC', 'non-camel-case-class-name', 'PLW', 'reimplemented-operator', 'repeated-append', 'S', 'suppressible-exception', 'typing-only-standard-library-import', 'uncapitalized-environment-variables', 'TRY', 'UP']
 'src/fleasen/utils/plural.py' = ['ANN', 'typing-only-standard-library-import', 'UP']
-'src/fleasen/utils/roblox_dirs.py' = ['ANN', 'complex-structure', 'line-too-long', 'S', 'suppressible-exception', 'too-many-statements-in-try-clause', 'try-except-pass', 'TRY', 'typing-only-standard-library-import', 'UP']
 'src/fleasen/utils/threading.py' = ['ANN', 'non-imperative-docstring-summary', 'typing-only-standard-library-import', 'UP']
 'src/fleasen/utils/windows.py' = ['star-import']
 'conftest.py' = ['implicit-namespace-package']

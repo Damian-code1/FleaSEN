@@ -180,7 +180,7 @@ class Card(QFrame):
 
 
 class StatusPill(QWidget):
-    """A small rounded indicator showing the proxy state."""
+    """A small rounded indicator showing how the replacer stands."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -191,7 +191,7 @@ class StatusPill(QWidget):
         layout.setSpacing(8)
         self._dot = QLabel('●')
         self._dot.setObjectName('StatusOff')
-        self._text = QLabel('Detenido')
+        self._text = QLabel('Sin aplicar')
         self._text.setObjectName('Muted')
         layout.addWidget(self._dot)
         layout.addWidget(self._text)

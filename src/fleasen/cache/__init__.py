@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .activity import SwapActivity, SwapRecord, swap_activity
 from .entry import CacheEntry, EntryFormatError, parse_entry
 from .roblox_api import (
     AssetLocation,
@@ -23,10 +24,13 @@ __all__ = [
     'EntryFormatError',
     'RobloxAssetClient',
     'RobloxCache',
+    'SwapActivity',
     'SwapOutcome',
+    'SwapRecord',
     'SwapResult',
     'SwapService',
     'SwapStatus',
     'looks_like_roblosecurity',
     'parse_entry',
+    'swap_activity',
 ]

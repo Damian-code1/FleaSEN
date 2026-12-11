@@ -1,8 +1,8 @@
-"""The main window: navigation rail, pages and the proxy switch."""
+"""The main window: navigation rail, pages and the apply button."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final
 
 from PyQt6.QtCore import QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QCursor, QIcon
@@ -26,33 +26,12 @@ from .theme import build_stylesheet, glass_tint
 if TYPE_CHECKING:
     from PyQt6.QtGui import QCloseEvent
 
+    from ..cache import SwapActivity
     from ..config import ConfigManager
-    from ..proxy.replacer import AssetReplacer
 
-__all__ = ['Dashboard', 'ProxyController']
+__all__ = ['Dashboard']
 
 _MIN_SIZE: Final = (980, 660)
-
-
-class ProxyController(Protocol):
-    """What the window needs from whoever owns the proxy."""
-
-    @property
-    def proxy_running(self) -> bool:
-        """Whether the proxy worker is listening."""
-        ...
-
-    def start_proxy(self) -> None:
-        """Start the proxy worker."""
-        ...
-
-    def stop_proxy(self) -> None:
-        """Stop the proxy worker."""
-        ...
-
-    def restart_proxy(self) -> None:
-        """Apply changed transport settings to a running proxy."""
-        ...
 
 
 class Dashboard(GlassWindow):
@@ -64,8 +43,7 @@ class Dashboard(GlassWindow):
     def __init__(
         self,
         config: ConfigManager,
-        replacer: AssetReplacer,
-        controller: ProxyController,
+        activity: SwapActivity,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(
@@ -74,8 +52,7 @@ class Dashboard(GlassWindow):
             parent=parent,
         )
         self._config = config
-        self._replacer = replacer
-        self._controller = controller
+        self._activity = activity
         self._force_quit = False
 
         self.setWindowTitle(APP_NAME)
@@ -112,12 +89,12 @@ class Dashboard(GlassWindow):
         self._status = StatusPill()
         self._title_bar.add_widget(self._status)
 
-        self._power_button = QPushButton('Encender')
-        self._power_button.setObjectName('Primary')
-        self._power_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._power_button.setToolTip('Enciende o apaga la interceptación')
-        self._power_button.clicked.connect(self._toggle_proxy)
-        self._title_bar.add_widget(self._power_button)
+        self._apply_button = QPushButton('Aplicar')
+        self._apply_button.setObjectName('Primary')
+        self._apply_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._apply_button.setToolTip('Escribe los reemplazos del perfil activo en la caché')
+        self._apply_button.clicked.connect(self.apply_now)
+        self._title_bar.add_widget(self._apply_button)
 
         self.content.addWidget(self._title_bar)
 
@@ -164,7 +141,7 @@ class Dashboard(GlassWindow):
 
     def _build_pages(self) -> None:
         self.replacer_view = ReplacerView(self._config)
-        self.activity_view = ActivityView(self._replacer, self._config)
+        self.activity_view = ActivityView(self._activity, self._config)
         self.settings_view = SettingsView(self._config)
         self.about_view = AboutView()
 
@@ -177,8 +154,8 @@ class Dashboard(GlassWindow):
             self._pages.addWidget(page)
 
         self.replacer_view.rules_changed.connect(self.activity_view.refresh)
+        self.replacer_view.run_finished.connect(self.refresh_status)
         self.settings_view.appearance_changed.connect(self.apply_theme)
-        self.settings_view.proxy_restart_needed.connect(self._apply_proxy_settings)
 
         self._nav_buttons[0].setChecked(True)
         self._pages.setCurrentIndex(0)
@@ -202,44 +179,25 @@ class Dashboard(GlassWindow):
         self._pages.setCurrentIndex(index)
         self._nav_buttons[index].setChecked(True)
 
-    # Proxy
+    # Applying
 
-    def _toggle_proxy(self) -> None:
-        if self._controller.proxy_running:
-            self._config.proxy_enabled = False
-            self._controller.stop_proxy()
-        else:
-            self._config.proxy_enabled = True
-            self._controller.start_proxy()
-        self.settings_view.reload()
-        self.refresh_status()
-
-    def _apply_proxy_settings(self) -> None:
-        if self._config.proxy_enabled and not self._controller.proxy_running:
-            self._controller.start_proxy()
-        elif not self._config.proxy_enabled and self._controller.proxy_running:
-            self._controller.stop_proxy()
-        elif self._controller.proxy_running:
-            self._controller.restart_proxy()
-        self.refresh_status()
+    def apply_now(self) -> None:
+        """Show the rules page and start a swap run from there."""
+        self.show_page(0)
+        self.replacer_view.apply_now()
 
     def refresh_status(self) -> None:
-        """Update the status pill, the power button and the Roblox hint."""
-        running = self._controller.proxy_running
-        if running:
-            self._status.set_state('on', 'Interceptando')
-            self._power_button.setText('Apagar')
-            self._power_button.setObjectName('Danger')
-        else:
-            self._status.set_state('off', 'Apagado')
-            self._power_button.setText('Encender')
-            self._power_button.setObjectName('Primary')
-        style = self._power_button.style()
-        if style is not None:
-            style.unpolish(self._power_button)
-            style.polish(self._power_button)
-
+        """Update the status pill, the apply button and the Roblox hint."""
         roblox = is_roblox_running()
+        applied = self._activity.applied_count
+        if roblox:
+            self._status.set_state('busy', 'Roblox abierto')
+            self._apply_button.setEnabled(False)
+            self._apply_button.setToolTip('Cerrá Roblox: tiene la caché abierta mientras corre')
+        else:
+            self._status.set_state('on' if applied else 'off', f'{applied} aplicados')
+            self._apply_button.setEnabled(True)
+            self._apply_button.setToolTip('Escribe los reemplazos del perfil activo en la caché')
         self._roblox_hint.setText('Roblox: abierto' if roblox else 'Roblox: cerrado')
 
     # Geometry and lifetime

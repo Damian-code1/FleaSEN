@@ -1,4 +1,4 @@
-"""The activity page: live swaps and the rolling log."""
+"""The activity page: what the swapper wrote, and the rolling log."""
 
 from __future__ import annotations
 
@@ -24,43 +24,46 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..cache import SwapStatus
+from ..cache.service import count_cached_entries
 from ..diagnostics import save_report
-from ..proxy.trace import tracer
-from ..utils import log_buffer, open_folder
+from ..utils import is_roblox_running, log_buffer, open_folder
 from ..utils.paths import LOGS_DIR
 from .glass import Card, heading, muted
 
 if TYPE_CHECKING:
+    from ..cache import SwapActivity, SwapRecord
     from ..config import ConfigManager
-    from ..proxy.replacer import AssetReplacer, ReplacementEvent
 
 __all__ = ['ActivityView']
 
 _MAX_FEED_ROWS: Final = 200
 _MAX_LOG_LINES: Final = 2000
+_STATUS_WORDS: Final = {
+    SwapStatus.APPLIED.value: 'aplicado',
+    SwapStatus.ALREADY_APPLIED.value: 'ya estaba',
+    SwapStatus.NOT_CACHED.value: 'falta cargarlo en el juego',
+    SwapStatus.FAILED.value: 'falló',
+}
 
 
-class _EventBridge(QObject):
-    """Carry replacer events from the proxy thread to the interface thread.
+class _RecordBridge(QObject):
+    """Carry one record from the swap thread to the interface thread."""
 
-    Asset IDs pass through Qt as 64-bit integers: current Roblox IDs do not fit
-    in the 32-bit ``int`` a plain ``pyqtSignal(int)`` would use.
-    """
-
-    swapped = pyqtSignal(float, 'qlonglong', 'qlonglong')
+    arrived = pyqtSignal(object)
 
 
 class ActivityView(QWidget):
-    """Show what the proxy has swapped and what it logged."""
+    """Show what FleaSEN wrote into the cache and what it logged."""
 
     def __init__(
         self,
-        replacer: AssetReplacer,
+        activity: SwapActivity,
         config: ConfigManager | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._replacer = replacer
+        self._activity = activity
         self._config = config
         self._log_index = 0
 
@@ -72,12 +75,12 @@ class ActivityView(QWidget):
         layout.addWidget(self._build_feed_card(), 3)
         layout.addWidget(self._build_log_card(), 2)
 
-        self._bridge = _EventBridge()
-        self._bridge.swapped.connect(self._on_event)
-        self._replacer.add_listener(self._forward_event)
+        self._bridge = _RecordBridge()
+        self._bridge.arrived.connect(self._on_record)
+        self._activity.add_listener(self._forward_record)
 
-        for event in self._replacer.recent_activity():
-            self._append_feed_row(event.timestamp, event.target_id, event.replacement_id)
+        for record in self._activity.recent():
+            self._append_feed_row(record)
         self._refresh_counters()
 
         self._log_timer = QTimer(self)
@@ -95,14 +98,17 @@ class ActivityView(QWidget):
 
         self._applied_label = QLabel('0')
         self._applied_label.setObjectName('StatBig')
-        self._removed_label = QLabel('0')
-        self._removed_label.setObjectName('StatBig')
+        self._pending_label = QLabel('0')
+        self._pending_label.setObjectName('StatBig')
+        self._failed_label = QLabel('0')
+        self._failed_label.setObjectName('StatBig')
         self._rules_label = QLabel('0')
         self._rules_label.setObjectName('StatBig')
 
         for value, caption in (
-            (self._applied_label, 'Cambios aplicados'),
-            (self._removed_label, 'Objetos quitados'),
+            (self._applied_label, 'Cambios escritos'),
+            (self._pending_label, 'Esperando carga'),
+            (self._failed_label, 'Fallidos'),
             (self._rules_label, 'Reglas activas'),
         ):
             block = QVBoxLayout()
@@ -113,6 +119,12 @@ class ActivityView(QWidget):
 
         row.addStretch(1)
 
+        check = QPushButton('Revisar caché')
+        check.setToolTip('Cuenta las entradas que Roblox tiene guardadas en esta máquina')
+        check.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        check.clicked.connect(self._check_cache)
+        row.addWidget(check)
+
         reset = QPushButton('Reiniciar contadores')
         reset.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         reset.clicked.connect(self._reset_counters)
@@ -120,15 +132,15 @@ class ActivityView(QWidget):
 
         card.body.addLayout(row)
 
-        self._health_label = muted('Sin conexiones todavia.')
-        self._health_label.setWordWrap(True)
-        card.add(self._health_label)
+        self._cache_label = muted('Pulsá «Revisar caché» para ver qué hay guardado.')
+        self._cache_label.setWordWrap(True)
+        card.add(self._cache_label)
         return card
 
     def _build_feed_card(self) -> QWidget:
         card = Card()
         header = QHBoxLayout()
-        header.addWidget(heading('Cambios en vivo', sub=True))
+        header.addWidget(heading('Cambios escritos', sub=True))
         header.addStretch(1)
         clear = QPushButton('Limpiar')
         clear.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -136,8 +148,8 @@ class ActivityView(QWidget):
         header.addWidget(clear)
         card.body.addLayout(header)
 
-        self._feed = QTableWidget(0, 3)
-        self._feed.setHorizontalHeaderLabels(['Hora', 'Puesta', 'Entregada'])
+        self._feed = QTableWidget(0, 4)
+        self._feed.setHorizontalHeaderLabels(['Hora', 'Puesta', 'Entregada', 'Estado'])
         vertical_header = self._feed.verticalHeader()
         if vertical_header is not None:
             vertical_header.setVisible(False)
@@ -149,13 +161,17 @@ class ActivityView(QWidget):
         feed_header = self._feed.horizontalHeader()
         if feed_header is not None:
             feed_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-            feed_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-            feed_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+            feed_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
+            feed_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+            feed_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._feed.setColumnWidth(0, 90)
+        self._feed.setColumnWidth(1, 140)
+        self._feed.setColumnWidth(2, 140)
         card.add(self._feed, 1)
 
         self._feed_hint = muted(
-            'Entra a un juego con el proxy encendido; cada intercambio aparecerá aquí.'
+            'Pegá tu cookie en la página de reemplazos y pulsá «Aplicar»; '
+            'cada regla aparece acá con lo que pasó.'
         )
         card.add(self._feed_hint)
         return card
@@ -182,9 +198,7 @@ class ActivityView(QWidget):
         header.addWidget(folder)
 
         report = QPushButton('Guardar informe')
-        report.setToolTip(
-            'Escribe un informe con ajustes, certificados y el estado de cada conexión'
-        )
+        report.setToolTip('Escribe un informe con ajustes, reglas, estado de la caché y registro')
         report.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         report.clicked.connect(self._save_report)
         header.addWidget(report)
@@ -197,31 +211,53 @@ class ActivityView(QWidget):
         card.add(self._log_view, 1)
         return card
 
-    # Events
+    # Records
 
-    def _forward_event(self, event: ReplacementEvent) -> None:
-        """Receive one event on the proxy thread and hand it to Qt."""
-        self._bridge.swapped.emit(event.timestamp, event.target_id, event.replacement_id)
+    def _forward_record(self, record: SwapRecord) -> None:
+        """Receive one record on the swap thread and hand it to Qt."""
+        self._bridge.arrived.emit(record)
 
-    def _on_event(self, timestamp: float, target_id: int, replacement_id: int) -> None:
-        self._append_feed_row(timestamp, target_id, replacement_id)
+    def _on_record(self, record: object) -> None:
+        timestamp = getattr(record, 'timestamp', time.time())
+        target_id = getattr(record, 'target_id', 0)
+        replacement_id = getattr(record, 'replacement_id', 0)
+        status = getattr(record, 'status', '')
+        self._append_row(float(timestamp), int(target_id), int(replacement_id), str(status))
         self._refresh_counters()
 
-    def _append_feed_row(self, timestamp: float, target_id: int, replacement_id: int) -> None:
+    def _append_feed_row(self, record: SwapRecord) -> None:
+        self._append_row(
+            record.timestamp,
+            record.target_id,
+            record.replacement_id,
+            record.status,
+        )
+
+    def _append_row(
+        self,
+        timestamp: float,
+        target_id: int,
+        replacement_id: int,
+        status: str,
+    ) -> None:
         while self._feed.rowCount() >= _MAX_FEED_ROWS:
             self._feed.removeRow(self._feed.rowCount() - 1)
         self._feed.insertRow(0)
         clock = time.strftime('%H:%M:%S', time.localtime(timestamp))
         self._feed.setItem(0, 0, QTableWidgetItem(clock))
         self._feed.setItem(0, 1, QTableWidgetItem(str(target_id)))
-        delivered = 'quitada' if replacement_id == 0 else str(replacement_id)
-        self._feed.setItem(0, 2, QTableWidgetItem(delivered))
+        self._feed.setItem(0, 2, QTableWidgetItem(str(replacement_id)))
+        self._feed.setItem(0, 3, QTableWidgetItem(_STATUS_WORDS.get(status, status)))
         self._feed_hint.setVisible(False)
 
     def _refresh_counters(self) -> None:
-        self._applied_label.setText(str(self._replacer.applied_count))
-        self._removed_label.setText(str(self._replacer.removed_count))
-        replacements, removals = self._replacer.current_rules()
+        self._applied_label.setText(str(self._activity.applied_count))
+        self._pending_label.setText(str(self._activity.pending_count))
+        self._failed_label.setText(str(self._activity.failed_count))
+        if self._config is None:
+            self._rules_label.setText('0')
+            return
+        replacements, removals = self._config.get_all_replacements()
         self._rules_label.setText(str(len(replacements) + len(removals)))
 
     def refresh(self) -> None:
@@ -229,42 +265,32 @@ class ActivityView(QWidget):
         self._refresh_counters()
 
     def _reset_counters(self) -> None:
-        self._replacer.reset('counters cleared from the interface')
+        self._activity.reset('counters cleared from the interface')
         self._feed.setRowCount(0)
         self._feed_hint.setVisible(True)
         self._refresh_counters()
+
+    def _check_cache(self) -> None:
+        """Count the entries Roblox has on disk and say what that means."""
+        entries = count_cached_entries()
+        if not entries:
+            self._cache_label.setText(
+                'No encuentro la caché de Roblox, o está vacía. Entrá una vez a un juego '
+                'con el objeto puesto y volvé a revisar.'
+            )
+            return
+        tail = (
+            ' Roblox está abierto: cerralo antes de aplicar, tiene la caché tomada.'
+            if is_roblox_running()
+            else ' Roblox está cerrado: se puede aplicar.'
+        )
+        self._cache_label.setText(f'{entries} entradas guardadas en la caché de Roblox.{tail}')
 
     # Log
 
     def _matches(self, line: str) -> bool:
         needle = self._log_filter.text().strip().casefold()
         return not needle or needle in line.casefold()
-
-    def _refresh_health(self) -> None:
-        """Show what the proxy is seeing right now, per intercepted host."""
-        health = tracer.health()
-        if not health:
-            self._health_label.setText(
-                'Sin conexiones todavia. Enciende el proxy y entra a un juego.'
-            )
-            return
-
-        parts: list[str] = []
-        for host, values in sorted(health.items()):
-            short = host.split('.')[0]
-            line = (
-                f'{short}: {values.get("connects", 0)} conexiones · '
-                f'{values.get("sessions", 0)} sesiones · '
-                f'{values.get("aborts", 0)} rechazos · '
-                f'{values.get("idle_sessions", 0)} sin usar'
-            )
-            if values.get('bypassed'):
-                line += ' · SIN INTERCEPTAR'
-            parts.append(line)
-
-        phases = tracer.live_phases()
-        live = ', '.join(f'{key.split("/")[-1]} {count}' for key, count in sorted(phases.items()))
-        self._health_label.setText('   |   '.join(parts) + f'   |   en curso: {live or "nada"}')
 
     def _save_report(self) -> None:
         try:
@@ -277,11 +303,10 @@ class ActivityView(QWidget):
             self,
             'Informe de diagnóstico',
             f'Guardado en:\n{target}\n\nAdjunta ese archivo para que se pueda leer '
-            'qué pasó conexión por conexión.',
+            'qué pasó regla por regla.',
         )
 
     def _drain_log(self) -> None:
-        self._refresh_health()
         entries = log_buffer.get_since(self._log_index)
         if not entries:
             return
@@ -301,6 +326,6 @@ class ActivityView(QWidget):
         self._log_view.setPlainText('\n'.join(line for line in entries if self._matches(line)))
 
     def shutdown(self) -> None:
-        """Detach from the replacer and stop polling."""
+        """Detach from the activity recorder and stop polling."""
         self._log_timer.stop()
-        self._replacer.remove_listener(self._forward_event)
+        self._activity.remove_listener(self._forward_record)

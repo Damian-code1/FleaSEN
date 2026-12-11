@@ -63,6 +63,7 @@ class ReplacerView(QWidget):
     """Edit the local asset swaps of the active profile."""
 
     rules_changed = pyqtSignal()
+    run_finished = pyqtSignal()
 
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -179,6 +180,10 @@ class ReplacerView(QWidget):
 
     # Applying
 
+    def apply_now(self) -> None:
+        """Start a swap run, as the window's apply button does."""
+        self._on_apply()
+
     def _on_cookie_entered(self) -> None:
         recognised = self._swaps.set_cookie(self._cookie_input.text())
         self._cookie_input.clear()
@@ -225,6 +230,7 @@ class ReplacerView(QWidget):
             if outcome.status is not SwapStatus.APPLIED
         )
         self._apply_status.setText('\n'.join(lines))
+        self.run_finished.emit()
 
     def _on_swap_failed(self, message: str) -> None:
         self._apply_button.setEnabled(True)
@@ -237,6 +243,7 @@ class ReplacerView(QWidget):
             if restored
             else 'No había nada que deshacer.'
         )
+        self.run_finished.emit()
 
     def _build_profile_card(self) -> QWidget:
         card = Card(tight=True)
@@ -253,7 +260,7 @@ class ReplacerView(QWidget):
         row.addWidget(self._profile_combo)
 
         self._profile_enabled = QCheckBox('Activo')
-        self._profile_enabled.setToolTip('Un perfil activo aporta sus reglas a la interceptación')
+        self._profile_enabled.setToolTip('Un perfil activo aporta sus reglas al aplicar')
         self._profile_enabled.toggled.connect(self._on_profile_enabled_toggled)
         row.addWidget(self._profile_enabled)
 
@@ -298,8 +305,9 @@ class ReplacerView(QWidget):
         card.add(
             muted(
                 'Pon la ID del objeto que ya llevas puesto y la ID del objeto de Roblox que '
-                'quieres ver en su lugar. Deja la segunda casilla vacía para quitarlo sin '
-                'reemplazarlo.'
+                'quieres ver en su lugar. Las dos hacen falta: este método escribe los bytes '
+                'del segundo encima del primero, así que sin objeto nuevo no hay nada que '
+                'escribir.'
             )
         )
 
@@ -578,10 +586,13 @@ class ReplacerView(QWidget):
 
         self._table.setItem(row, _COL_TARGET, QTableWidgetItem(str(rule.target_id)))
 
-        replacement_text = 'quitar' if rule.removes else str(rule.replacement_id)
+        replacement_text = 'sin objeto' if rule.removes else str(rule.replacement_id)
         replacement_item = QTableWidgetItem(replacement_text)
         if rule.removes:
-            replacement_item.setToolTip('El objeto se elimina del lote en lugar de cambiarse')
+            replacement_item.setToolTip(
+                'Esta regla viene de una versión anterior: escribir en la caché '
+                'cambia un objeto por otro, no lo quita. Editala y poné una ID nueva.'
+            )
         self._table.setItem(row, _COL_REPLACEMENT, replacement_item)
 
         actions = QWidget()
@@ -700,15 +711,11 @@ class ReplacerView(QWidget):
             self._target_input.setFocus()
             return
 
-        raw_replacement = self._replacement_input.text().strip()
-        if raw_replacement:
-            replacement = parse_asset_id(raw_replacement)
-            if replacement is None:
-                self._editor_hint.setText('La ID nueva tiene que ser un número de objeto válido.')
-                self._replacement_input.setFocus()
-                return
-        else:
-            replacement = 0
+        replacement = parse_asset_id(self._replacement_input.text())
+        if replacement is None:
+            self._editor_hint.setText('La ID nueva tiene que ser un número de objeto válido.')
+            self._replacement_input.setFocus()
+            return
 
         if replacement == target:
             self._editor_hint.setText('Las dos IDs son la misma; no habría nada que cambiar.')
@@ -735,7 +742,7 @@ class ReplacerView(QWidget):
                 replacement_id=replacement,
             )
             self._rules.append(rule)
-            log_buffer.log('Replacer', f'Rule added: {target} -> {replacement or "removed"}')
+            log_buffer.log('Replacer', f'Rule added: {target} -> {replacement}')
         else:
             index = self._index_of(self._editing_id)
             if index < 0:
@@ -747,7 +754,7 @@ class ReplacerView(QWidget):
                 target_id=target,
                 replacement_id=replacement,
             )
-            log_buffer.log('Replacer', f'Rule updated: {target} -> {replacement or "removed"}')
+            log_buffer.log('Replacer', f'Rule updated: {target} -> {replacement}')
 
         self._clear_editor()
         self._save_rules()

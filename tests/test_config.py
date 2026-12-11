@@ -76,7 +76,7 @@ def test_is_valid_profile_name(name: str, valid: bool) -> None:
 
 
 def test_defaults_are_applied(config: ConfigManager) -> None:
-    assert config.proxy_enabled is DEFAULT_SETTINGS['proxy_enabled']
+    assert config.close_roblox_on_exit is DEFAULT_SETTINGS['close_roblox_on_exit']
     assert config.accent == DEFAULT_SETTINGS['accent']
     assert config.glass_opacity == DEFAULT_SETTINGS['glass_opacity']
     assert config.active_profile == DEFAULT_PROFILE_NAME
@@ -85,11 +85,11 @@ def test_defaults_are_applied(config: ConfigManager) -> None:
 def test_settings_survive_a_reload(config: ConfigManager) -> None:
     config.accent = 'cyan'
     config.glass_opacity = 55
-    config.max_cdn_connections = 40
+    config.background_dim = 40
     reloaded = ConfigManager()
     assert reloaded.accent == 'cyan'
     assert reloaded.glass_opacity == 55
-    assert reloaded.max_cdn_connections == 40
+    assert reloaded.background_dim == 40
 
 
 def test_glass_opacity_is_clamped(config: ConfigManager) -> None:
@@ -132,7 +132,7 @@ def test_last_profile_cannot_be_deleted(config: ConfigManager) -> None:
     assert config.delete_profile(DEFAULT_PROFILE_NAME) is False
 
 
-def test_only_enabled_profiles_and_rules_reach_the_proxy(config: ConfigManager) -> None:
+def test_only_enabled_profiles_and_rules_reach_the_swapper(config: ConfigManager) -> None:
     config.set_rules(
         DEFAULT_PROFILE_NAME,
         [_rule(111111, 222222), _rule(444444, 555555, enabled=False), _rule(666666, 0)],
@@ -187,14 +187,22 @@ def test_unusable_stored_rules_are_dropped(config: ConfigManager) -> None:
     assert [rule.target_id for rule in rules] == [111111]
 
 
-def test_an_old_settings_file_is_migrated_to_byte_exact_passthrough(
+def test_a_settings_file_from_the_proxy_build_drops_its_proxy_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from fleasen.config import SETTINGS_VERSION, manager as manager_module
 
     config_file = tmp_path / 'settings.json'
     config_file.write_text(
-        json.dumps({'wire_preserving_passthrough': False, 'accent': 'lime'}),
+        json.dumps(
+            {
+                'proxy_enabled': True,
+                'wire_preserving_passthrough': False,
+                'upstream_transport_mode': 'direct_ip',
+                'accent': 'lime',
+                'settings_version': 2,
+            }
+        ),
         encoding='utf-8',
     )
     monkeypatch.setattr(manager_module, 'CONFIG_FILE', config_file)
@@ -202,19 +210,20 @@ def test_an_old_settings_file_is_migrated_to_byte_exact_passthrough(
     monkeypatch.setattr(manager_module, 'PROFILES_DIR', tmp_path / 'profiles')
 
     migrated = manager_module.ConfigManager()
-    assert migrated.wire_preserving_passthrough is True
     assert migrated.accent == 'lime'
     assert migrated.settings['settings_version'] == SETTINGS_VERSION
+    for gone in ('proxy_enabled', 'wire_preserving_passthrough', 'upstream_transport_mode'):
+        assert gone not in migrated.settings
 
 
-def test_a_current_settings_file_keeps_the_stored_choice(
+def test_a_settings_file_written_now_keeps_its_choices(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from fleasen.config import SETTINGS_VERSION, manager as manager_module
 
     config_file = tmp_path / 'settings.json'
     config_file.write_text(
-        json.dumps({'wire_preserving_passthrough': False, 'settings_version': SETTINGS_VERSION}),
+        json.dumps({'snow_enabled': False, 'settings_version': SETTINGS_VERSION}),
         encoding='utf-8',
     )
     monkeypatch.setattr(manager_module, 'CONFIG_FILE', config_file)
@@ -222,4 +231,4 @@ def test_a_current_settings_file_keeps_the_stored_choice(
     monkeypatch.setattr(manager_module, 'PROFILES_DIR', tmp_path / 'profiles')
 
     kept = manager_module.ConfigManager()
-    assert kept.wire_preserving_passthrough is False
+    assert kept.snow_enabled is False

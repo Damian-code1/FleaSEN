@@ -17,27 +17,6 @@ if TYPE_CHECKING:
 pytest.importorskip('PyQt6.QtWidgets')
 
 
-class _StubController:
-    """Stands in for the application while the window is under test."""
-
-    def __init__(self) -> None:
-        self.running = False
-        self.restarts = 0
-
-    @property
-    def proxy_running(self) -> bool:
-        return self.running
-
-    def start_proxy(self) -> None:
-        self.running = True
-
-    def stop_proxy(self) -> None:
-        self.running = False
-
-    def restart_proxy(self) -> None:
-        self.restarts += 1
-
-
 # Theme
 
 
@@ -69,10 +48,10 @@ def test_a_lower_opacity_is_more_transparent() -> None:
 
 @pytest.fixture
 def dashboard(config: ConfigManager, qtbot: QtBot):
+    from fleasen.cache import SwapActivity
     from fleasen.gui.dashboard import Dashboard
-    from fleasen.proxy.replacer import AssetReplacer
 
-    window = Dashboard(config, AssetReplacer(config), _StubController())
+    window = Dashboard(config, SwapActivity())
     qtbot.addWidget(window)
     yield window
     window.shutdown()
@@ -92,14 +71,18 @@ def test_the_theme_can_be_reapplied(dashboard, config: ConfigManager) -> None:
     assert accent_for('lime').primary in dashboard.styleSheet()
 
 
-def test_the_power_button_follows_the_proxy(dashboard) -> None:
+def test_the_apply_button_waits_for_roblox_to_close(
+    dashboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleasen.gui import dashboard as dashboard_module
+
+    monkeypatch.setattr(dashboard_module, 'is_roblox_running', lambda: False)
     dashboard.refresh_status()
-    assert dashboard._power_button.text() == 'Encender'
-    dashboard._toggle_proxy()
-    assert dashboard._power_button.text() == 'Apagar'
-    assert dashboard._config.proxy_enabled is True
-    dashboard._toggle_proxy()
-    assert dashboard._config.proxy_enabled is False
+    assert dashboard._apply_button.isEnabled() is True
+
+    monkeypatch.setattr(dashboard_module, 'is_roblox_running', lambda: True)
+    dashboard.refresh_status()
+    assert dashboard._apply_button.isEnabled() is False
 
 
 def test_the_geometry_survives_a_close(dashboard, config: ConfigManager) -> None:
@@ -124,13 +107,13 @@ def test_a_rule_can_be_added_from_the_form(dashboard, config: ConfigManager) -> 
     ]
 
 
-def test_an_empty_replacement_means_removal(dashboard, config: ConfigManager) -> None:
+def test_a_rule_without_a_replacement_is_refused(dashboard, config: ConfigManager) -> None:
     view = dashboard.replacer_view
     view._target_input.setText('1111111111')
     view._commit_rule()
 
-    rules = config.get_rules(DEFAULT_PROFILE_NAME)
-    assert rules[0].removes is True
+    assert config.get_rules(DEFAULT_PROFILE_NAME) == []
+    assert view._editor_hint.text()
 
 
 def test_a_bad_id_is_refused(dashboard, config: ConfigManager) -> None:
@@ -167,7 +150,7 @@ def test_the_table_lists_the_stored_rules(dashboard, config: ConfigManager) -> N
     view = dashboard.replacer_view
     view.reload()
     assert view._table.rowCount() == 2
-    assert view._table.item(1, 3).text() == 'quitar'
+    assert view._table.item(1, 3).text() == 'sin objeto'
 
 
 def test_search_hides_rows(dashboard, config: ConfigManager) -> None:
@@ -196,29 +179,37 @@ def test_settings_write_through_to_the_configuration(dashboard, config: ConfigMa
     assert config.glass_opacity == 44
 
 
-def test_changing_the_transport_asks_for_a_restart(dashboard, config: ConfigManager) -> None:
-    controller = dashboard._controller
-    controller.running = True
-    view = dashboard.settings_view
-    index = view._transport.findData('direct_ip')
-    view._transport.setCurrentIndex(index)
-    assert config.upstream_transport_mode == 'direct_ip'
-    assert controller.restarts == 1
-
-
 # Activity page
 
 
-def test_a_swap_reaches_the_activity_feed(dashboard, config: ConfigManager) -> None:
-    import json
-
-    config.set_rules(
-        DEFAULT_PROFILE_NAME,
-        [ReplacementRule('a', '', 1111111111, 2222222222)],
+def test_a_written_swap_reaches_the_activity_feed(dashboard) -> None:
+    dashboard._activity.record(
+        target_id=1111111111,
+        replacement_id=2222222222,
+        status='applied',
+        detail='7102 bytes written',
+        ok=True,
     )
-    body = json.dumps([{'assetId': 1111111111, 'requestId': 'r'}]).encode('utf-8')
-    dashboard._replacer.process_batch_request(body)
 
     feed = dashboard.activity_view._feed
     assert feed.rowCount() == 1
+    assert feed.item(0, 1).text() == '1111111111'
     assert feed.item(0, 2).text() == '2222222222'
+    assert feed.item(0, 3).text() == 'aplicado'
+    assert dashboard.activity_view._applied_label.text() == '1'
+
+
+def test_a_rule_waiting_for_a_first_load_is_counted_apart(dashboard) -> None:
+    dashboard._activity.record(
+        target_id=1111111111,
+        replacement_id=2222222222,
+        status='not_cached',
+        detail='not in the cache yet',
+        ok=False,
+        pending=True,
+    )
+
+    view = dashboard.activity_view
+    assert view._pending_label.text() == '1'
+    assert view._failed_label.text() == '0'
+    assert view._feed.item(0, 3).text() == 'falta cargarlo en el juego'

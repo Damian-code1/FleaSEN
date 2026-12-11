@@ -21,6 +21,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from ..utils import log_buffer
+from .activity import swap_activity
 from .roblox_api import AssetResolutionError
 from .store import CacheLockedError
 
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ..config import ReplacementRule
+    from .activity import SwapActivity
     from .roblox_api import RobloxAssetClient
     from .store import RobloxCache
 
@@ -92,10 +94,12 @@ class CacheSwapper:
         client: RobloxAssetClient,
         cache: RobloxCache,
         backup_dir: Path,
+        activity: SwapActivity | None = None,
     ) -> None:
         self._client = client
         self._cache = cache
         self._backup_dir = backup_dir
+        self._activity = activity if activity is not None else swap_activity
         self._bodies: dict[int, bytes] = {}
 
     def _body_of(self, asset_id: int) -> bytes:
@@ -133,13 +137,15 @@ class CacheSwapper:
             log_buffer.log('Swap', detail)
             return SwapResult(
                 outcomes=[
-                    SwapOutcome(
-                        rule_id=rule.rule_id,
-                        label=rule.label,
-                        target_id=rule.target_id,
-                        replacement_id=rule.replacement_id,
-                        status=SwapStatus.FAILED,
-                        detail=detail,
+                    self._record(
+                        SwapOutcome(
+                            rule_id=rule.rule_id,
+                            label=rule.label,
+                            target_id=rule.target_id,
+                            replacement_id=rule.replacement_id,
+                            status=SwapStatus.FAILED,
+                            detail=detail,
+                        )
                     )
                     for rule in wanted
                 ],
@@ -160,15 +166,29 @@ class CacheSwapper:
         )
         return result
 
+    def _record(self, outcome: SwapOutcome) -> SwapOutcome:
+        """Report *outcome* to the activity page and return it unchanged."""
+        self._activity.record(
+            target_id=outcome.target_id,
+            replacement_id=outcome.replacement_id,
+            status=outcome.status.value,
+            detail=outcome.detail,
+            ok=outcome.ok,
+            pending=outcome.status is SwapStatus.NOT_CACHED,
+        )
+        return outcome
+
     def _apply_one(self, rule: ReplacementRule) -> SwapOutcome:
         def outcome(status: SwapStatus, detail: str) -> SwapOutcome:
-            return SwapOutcome(
-                rule_id=rule.rule_id,
-                label=rule.label,
-                target_id=rule.target_id,
-                replacement_id=rule.replacement_id,
-                status=status,
-                detail=detail,
+            return self._record(
+                SwapOutcome(
+                    rule_id=rule.rule_id,
+                    label=rule.label,
+                    target_id=rule.target_id,
+                    replacement_id=rule.replacement_id,
+                    status=status,
+                    detail=detail,
+                )
             )
 
         try:

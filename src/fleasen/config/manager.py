@@ -24,17 +24,13 @@ MIN_ASSET_ID: Final = 100
 
 DEFAULT_PROFILE_NAME: Final = 'Default'
 
-# 2: byte-exact response passthrough became the default, because rebuilding
-# response framing is what a corrupt texture looks like from inside Roblox.
-SETTINGS_VERSION: Final = 2
+# 3: the local proxy is gone. Replacements are written into Roblox's own
+# cache, so nothing about interception or upstream transport is stored.
+SETTINGS_VERSION: Final = 3
 
 DEFAULT_SETTINGS: Final[dict[str, Any]] = {
-    # Interception
-    'proxy_enabled': True,
-    'clear_cache_on_launch': True,
-    'auto_delete_cache_on_exit': True,
+    # Roblox
     'close_roblox_on_exit': True,
-    'auto_relaunch_roblox': True,
     # Shell
     'open_dashboard_on_launch': True,
     'close_to_tray': True,
@@ -53,14 +49,6 @@ DEFAULT_SETTINGS: Final[dict[str, Any]] = {
     # Replacement profiles
     'active_profile': DEFAULT_PROFILE_NAME,
     'enabled_profiles': [DEFAULT_PROFILE_NAME],
-    # Advanced transport settings
-    'upstream_transport_mode': 'auto',
-    'wire_preserving_passthrough': True,
-    'max_assetdelivery_connections': 16,
-    'max_cdn_connections': 32,
-    # Diagnostics
-    'debug_logging': False,
-    'tunnel_only_mode': False,
     # Bumped when a stored value has to be migrated, never edited by hand.
     'settings_version': SETTINGS_VERSION,
 }
@@ -81,7 +69,7 @@ class ReplacementRule:
     replacement_id
         The Roblox asset ID served instead. ``0`` removes the asset.
     enabled
-        Whether this rule takes part in interception.
+        Whether this rule takes part in a swap run.
     """
 
     rule_id: str
@@ -200,22 +188,17 @@ class ConfigManager:
             for key, value in stored.items():
                 if key in settings:
                     settings[key] = value
-            self._migrate(settings, stored)
+            self._migrate(settings)
         return settings
 
     @staticmethod
-    def _migrate(settings: dict[str, Any], stored: dict[str, Any]) -> None:
+    def _migrate(settings: dict[str, Any]) -> None:
         """Bring a settings file written by an older build up to date.
 
-        Only values whose default changed for a reason are rewritten, and only
-        once: a setting the user has since chosen themselves is written back by
-        :meth:`save` with the current version and is never touched again.
+        Loading only copies keys that still exist, so everything the proxy
+        builds stored is dropped by being ignored. The version is stamped on
+        the way through, which is what a later migration reads.
         """
-        version = stored.get('settings_version')
-        if not isinstance(version, int) or isinstance(version, bool):
-            version = 1
-        if version < 2:
-            settings['wire_preserving_passthrough'] = True
         settings['settings_version'] = SETTINGS_VERSION
 
     def save(self) -> None:
@@ -239,44 +222,12 @@ class ConfigManager:
     # Typed settings
 
     @property
-    def proxy_enabled(self) -> bool:
-        return bool(self._get('proxy_enabled'))
-
-    @proxy_enabled.setter
-    def proxy_enabled(self, value: bool) -> None:
-        self._set('proxy_enabled', bool(value))
-
-    @property
-    def clear_cache_on_launch(self) -> bool:
-        return bool(self._get('clear_cache_on_launch'))
-
-    @clear_cache_on_launch.setter
-    def clear_cache_on_launch(self, value: bool) -> None:
-        self._set('clear_cache_on_launch', bool(value))
-
-    @property
-    def auto_delete_cache_on_exit(self) -> bool:
-        return bool(self._get('auto_delete_cache_on_exit'))
-
-    @auto_delete_cache_on_exit.setter
-    def auto_delete_cache_on_exit(self, value: bool) -> None:
-        self._set('auto_delete_cache_on_exit', bool(value))
-
-    @property
     def close_roblox_on_exit(self) -> bool:
         return bool(self._get('close_roblox_on_exit'))
 
     @close_roblox_on_exit.setter
     def close_roblox_on_exit(self, value: bool) -> None:
         self._set('close_roblox_on_exit', bool(value))
-
-    @property
-    def auto_relaunch_roblox(self) -> bool:
-        return bool(self._get('auto_relaunch_roblox'))
-
-    @auto_relaunch_roblox.setter
-    def auto_relaunch_roblox(self, value: bool) -> None:
-        self._set('auto_relaunch_roblox', bool(value))
 
     @property
     def open_dashboard_on_launch(self) -> bool:
@@ -363,15 +314,6 @@ class ConfigManager:
         self._set('reduce_motion', bool(value))
 
     @property
-    def upstream_transport_mode(self) -> str:
-        value = self._get('upstream_transport_mode')
-        return value if isinstance(value, str) and value else 'auto'
-
-    @upstream_transport_mode.setter
-    def upstream_transport_mode(self, value: str) -> None:
-        self._set('upstream_transport_mode', str(value))
-
-    @property
     def background_picture(self) -> bool:
         return bool(self._get('background_picture'))
 
@@ -396,50 +338,6 @@ class ConfigManager:
     @snow_enabled.setter
     def snow_enabled(self, value: bool) -> None:
         self._set('snow_enabled', bool(value))
-
-    @property
-    def tunnel_only_mode(self) -> bool:
-        return bool(self._get('tunnel_only_mode'))
-
-    @tunnel_only_mode.setter
-    def tunnel_only_mode(self, value: bool) -> None:
-        self._set('tunnel_only_mode', bool(value))
-
-    @property
-    def debug_logging(self) -> bool:
-        return bool(self._get('debug_logging'))
-
-    @debug_logging.setter
-    def debug_logging(self, value: bool) -> None:
-        self._set('debug_logging', bool(value))
-
-    @property
-    def wire_preserving_passthrough(self) -> bool:
-        return bool(self._get('wire_preserving_passthrough'))
-
-    @wire_preserving_passthrough.setter
-    def wire_preserving_passthrough(self, value: bool) -> None:
-        self._set('wire_preserving_passthrough', bool(value))
-
-    @property
-    def max_assetdelivery_connections(self) -> int:
-        value = self._get('max_assetdelivery_connections')
-        number = value if isinstance(value, int) and not isinstance(value, bool) else 16
-        return max(0, min(256, number))
-
-    @max_assetdelivery_connections.setter
-    def max_assetdelivery_connections(self, value: int) -> None:
-        self._set('max_assetdelivery_connections', max(0, min(256, int(value))))
-
-    @property
-    def max_cdn_connections(self) -> int:
-        value = self._get('max_cdn_connections')
-        number = value if isinstance(value, int) and not isinstance(value, bool) else 32
-        return max(0, min(256, number))
-
-    @max_cdn_connections.setter
-    def max_cdn_connections(self, value: int) -> None:
-        self._set('max_cdn_connections', max(0, min(256, int(value))))
 
     # Profiles
 
@@ -500,7 +398,7 @@ class ConfigManager:
         self._set('active_profile', str(value))
 
     def is_profile_enabled(self, name: str) -> bool:
-        """Return whether *name* contributes rules to interception."""
+        """Return whether *name* contributes rules to a swap run."""
         return name in self.enabled_profiles
 
     def set_profile_enabled(self, name: str, enabled: bool) -> None:
@@ -633,7 +531,7 @@ class ConfigManager:
             return False
         return True
 
-    # Replacement view used by the proxy
+    # Replacement view used by the swapper
 
     @property
     def replacements_generation(self) -> int:
@@ -655,7 +553,7 @@ class ConfigManager:
                     yield rule
 
     def get_all_replacements(self) -> tuple[dict[int, int], set[int]]:
-        """Return ``(replacements, removals)`` for the proxy.
+        """Return ``(replacements, removals)`` for the swapper.
 
         Returns
         -------

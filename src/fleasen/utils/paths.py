@@ -15,8 +15,6 @@ __all__ = [
     'LOGS_DIR',
     'LOG_FILE',
     'PROFILES_DIR',
-    'PROXY_CA_DIR',
-    'PROXY_PORT',
     'ROBLOX_PROCESS',
     'ROBLOX_STUDIO_PROCESS',
     'STORAGE_DB',
@@ -28,9 +26,6 @@ __all__ = [
 
 ROBLOX_PROCESS = 'RobloxPlayerBeta.exe'
 ROBLOX_STUDIO_PROCESS = 'RobloxStudioBeta.exe'
-
-# Loopback port the Roblox Player is pointed at through its proxy environment.
-PROXY_PORT = 58443
 
 ICON_FILENAME = 'fleasen.ico'
 
@@ -60,7 +55,8 @@ def _get_local_appdata() -> Path:
 USER_HOME = _get_user_home()
 LOCAL_APPDATA = _get_local_appdata()
 
-# Roblox content caches that must be dropped so assets are re-fetched.
+# Roblox's own asset caches: where a replacement is written, and what
+# "Vaciar caché" deletes.
 STORAGE_DB = LOCAL_APPDATA / 'Roblox' / 'rbx-storage.db'
 STORAGE_DB_GDK = LOCAL_APPDATA / 'RobloxPCGDK' / 'rbx-storage.db'
 
@@ -70,7 +66,6 @@ CONFIG_FILE = CONFIG_DIR / 'settings.json'
 PROFILES_DIR = CONFIG_DIR / 'profiles'
 LOGS_DIR = CONFIG_DIR / 'logs'
 LOG_FILE = LOGS_DIR / 'fleasen.log'
-PROXY_CA_DIR = CONFIG_DIR / 'proxy_ca'
 
 
 def get_asset_path(filename: str) -> Path | None:

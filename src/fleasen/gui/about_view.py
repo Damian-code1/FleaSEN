@@ -13,7 +13,6 @@ from ..utils import (
     APP_TAGLINE,
     APP_VERSION,
     CONFIG_DIR,
-    PROXY_PORT,
     get_icon_path,
     open_folder,
 )
@@ -23,7 +22,7 @@ __all__ = ['AboutView']
 
 
 class AboutView(QWidget):
-    """Version, credits and what the proxy actually does."""
+    """Version, credits and what the replacer actually does."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -52,7 +51,7 @@ class AboutView(QWidget):
         text.setSpacing(2)
         text.addWidget(heading(APP_NAME))
         text.addWidget(muted(APP_TAGLINE))
-        text.addWidget(muted(f'Versión {APP_VERSION} · proxy local en el puerto {PROXY_PORT}'))
+        text.addWidget(muted(f'Versión {APP_VERSION} · reemplazos sobre la caché local'))
         row.addLayout(text, 1)
 
         buttons = QVBoxLayout()
@@ -96,11 +95,13 @@ class AboutView(QWidget):
         card.add(heading('Cómo funciona', sub=True))
         card.add(
             muted(
-                'FleaSEN levanta un proxy en tu propio equipo y vuelve a lanzar el cliente de '
-                'Roblox apuntando a él. Cuando el cliente pide un lote de objetos, FleaSEN '
-                'cambia las IDs que tengas en el perfil activo por las que hayas elegido, o las '
-                'quita del lote si dejaste la casilla vacía. Nada de esto sale de tu máquina: '
-                'sólo tú ves el cambio, y los archivos originales de Roblox no se tocan.'
+                'Roblox guarda cada objeto que descarga en su propia caché, en tu disco. '
+                'FleaSEN descarga el objeto que llevás puesto, busca en esa caché la entrada '
+                'que tiene exactamente esos bytes, y le escribe encima los bytes del objeto '
+                'nuevo. La próxima vez que Roblox cargue la primera ID, lee su caché y te '
+                'muestra el segundo objeto. Guarda una copia de los bytes originales, así que '
+                '«Deshacer todo» los devuelve. Nada de esto sale de tu máquina: sólo vos ves '
+                'el cambio, y hace falta haber cargado el objeto al menos una vez en el juego.'
             )
         )
         return card

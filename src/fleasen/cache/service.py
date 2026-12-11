@@ -22,9 +22,28 @@ if TYPE_CHECKING:
     from ..config import ConfigManager
     from .swapper import SwapResult
 
-__all__ = ['SwapService']
+__all__ = ['SwapService', 'count_cached_entries', 'local_cache']
 
 _BACKUP_DIR_NAME = 'cache-backups'
+
+
+def local_cache() -> RobloxCache:
+    """Return a handle to this machine's Roblox asset cache."""
+    return RobloxCache(STORAGE_DB, LOCAL_APPDATA / 'Roblox' / 'rbx-storage')
+
+
+def count_cached_entries() -> int:
+    """Return how many entries the Roblox cache holds, or ``0``."""
+    cache = local_cache()
+    if not cache.exists():
+        return 0
+    try:
+        cache.open()
+        return cache.entry_count()
+    except Exception:
+        return 0
+    finally:
+        cache.close()
 
 
 class SwapService:
@@ -33,7 +52,7 @@ class SwapService:
     def __init__(self, config: ConfigManager) -> None:
         self._config = config
         self._client = RobloxAssetClient()
-        self._cache = RobloxCache(STORAGE_DB, LOCAL_APPDATA / 'Roblox' / 'rbx-storage')
+        self._cache = local_cache()
 
     # Session cookie
 
@@ -71,15 +90,7 @@ class SwapService:
 
     def cached_entries(self) -> int:
         """Return how many entries the Roblox cache holds, or 0."""
-        if not self._cache.exists():
-            return 0
-        try:
-            self._cache.open()
-            return self._cache.entry_count()
-        except Exception:
-            return 0
-        finally:
-            self._cache.close()
+        return count_cached_entries()
 
     # Work
 
