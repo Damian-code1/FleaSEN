@@ -1,0 +1,127 @@
+[build-system]
+requires = ['uv_build>=0.11.0,<0.12.0']
+build-backend = 'uv_build'
+
+[project]
+name = 'fleasen'
+version = '1.0.0'
+description = 'Local Roblox asset replacer with a glassmorphism PyQt6 interface'
+readme = 'README.md'
+requires-python = '>=3.14'
+dependencies = [
+    "pyqt6>=6.9,<6.10",
+    'cryptography>=49',
+    'certifi>=2024.7.4',
+    'packaging>=26.2',
+    'pywin32>=307',
+    'zstandard>=0.21.0',
+]
+
+[project.urls]
+Repository = 'https://github.com/Damian-code1/FleaSEN'
+Issues = 'https://github.com/Damian-code1/FleaSEN/issues'
+Releases = 'https://github.com/Damian-code1/FleaSEN/releases'
+
+[project.scripts]
+fleasen = 'fleasen:main'
+
+[project.gui-scripts]
+FleaSEN = 'fleasen:main'
+
+[dependency-groups]
+dev = [
+    "pillow>=13.0.0",
+    'pyinstaller>=6.19.0',
+    'pyright>=1.1.411',
+    'pytest>=9.0.0',
+    'pytest-qt>=4.4.0',
+    'ruff>=0.16.5',
+]
+
+[tool.pyright]
+typeCheckingMode = 'standard'
+pythonVersion = '3.14'
+include = ['src', 'tests', 'launcher.py', 'conftest.py']
+exclude = ['build', 'dist', '.agents', '.venv']
+
+[tool.pytest.ini_options]
+testpaths = ['tests']
+
+[tool.ruff]
+line-length = 100
+target-version = 'py314'
+extend-exclude = ['.agents']
+
+[tool.ruff.lint]
+preview = true
+select = ['ALL']
+ignore = [
+    'any-type',    # Qt and ctypes boundaries genuinely take Any
+    'catch-exception-or-base-exception',    # Interception has to survive any upstream failure
+    'missing-trailing-comma',    # Conflicts with ruff format
+    'missing-copyright-notice',    # No repository-wide copyright-header policy
+    'D1',        # Docstrings are opt-in per AGENTS.md
+    'property-docstring-starts-with-verb',      # Numpy style starts property docstrings with a verb
+    'DOC',       # Docstrings are opt-in per AGENTS.md
+    'string-literal-in-exception',     # Short literal messages read better inline
+    'f-string-in-exception',
+    'boolean-annotated-positional-parameter',    # Qt-style keyword flags are idiomatic here
+    'boolean-positional-parameter-default',
+    'boolean-positional-value-in-call',
+    'import-outside-top-level',   # Deferred imports keep startup and platform guards working
+    'too-many-public-methods',   # ConfigManager is a wide settings facade on purpose
+    'too-many-return-statements',   # Protocol code branches a lot
+    'too-many-branches',
+    'too-many-parameters',
+    'too-many-locals',
+    'too-many-statements',
+    'too-many-boolean-expressions',
+    'too-many-positional-parameters',
+    'magic-value-comparison',
+    'unused-self',
+    'noqa-comments',    # noqa is still the documented form
+    'relative-imports',    # Relative imports inside the package are intended
+    'raise-exception-with-message',    # Messages are written where they are raised
+    'try-consider-else',
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Modules inherited from the project this one derives from. They are kept as
+# they were received apart from the strip-down and the rename, so they are not
+# held to the rules written for the code added here.
+'src/fleasen/proxy/env_lifecycle.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'line-too-long', 'PLW', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import']
+'src/fleasen/proxy/master.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'escape-sequence-in-docstring', 'exception-class-without-error-suffix', 'line-too-long', 'ISC', 'literal-membership', 'multiple-with-statements', 'os-path-join', 'PLW', 'S', 'suppressible-exception', 'too-many-nested-blocks', 'TRY', 'typing-only-standard-library-import']
+'src/fleasen/proxy/roblox_metadata.py' = ['ANN', 'complex-structure', 'line-too-long', 'literal-membership', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'UP']
+'src/fleasen/proxy/server.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'line-too-long', 'ISC', 'literal-membership', 'PLW', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import']
+'src/fleasen/proxy/upstream.py' = ['ANN', 'async-function-with-timeout', 'complex-structure', 'line-too-long', 'PLW', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'unused-method-parameter', 'UP']
+'src/fleasen/proxy/windows_proxy.py' = ['ANN', 'complex-structure', 'line-too-long', 'S', 'subprocess-run-without-check', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'UP']
+'src/fleasen/utils/certs.py' = ['ANN', 'complex-structure', 'line-too-long', 'non-lowercase-variable-in-function', 'S', 'suppressible-exception', 'too-many-statements-in-try-clause', 'TRY', 'typing-only-standard-library-import', 'unconventional-import-alias', 'UP']
+'src/fleasen/utils/http.py' = ['ANN', 'complex-structure', 'line-too-long', 'S', 'suppressible-exception', 'TRY', 'typing-only-standard-library-import', 'UP']
+'src/fleasen/utils/logging.py' = ['ANN', 'call-datetime-now-without-tzinfo', 'S', 'suppressible-exception', 'typing-only-standard-library-import', 'UP']
+'src/fleasen/utils/platform_windows.py' = ['ANN', 'complex-structure', 'function-uses-loop-variable', 'if-else-assignment-to-same-variable', 'line-too-long', 'ISC', 'non-camel-case-class-name', 'PLW', 'reimplemented-operator', 'repeated-append', 'S', 'suppressible-exception', 'typing-only-standard-library-import', 'uncapitalized-environment-variables', 'TRY', 'UP']
+'src/fleasen/utils/plural.py' = ['ANN', 'typing-only-standard-library-import', 'UP']
+'src/fleasen/utils/roblox_dirs.py' = ['ANN', 'complex-structure', 'line-too-long', 'S', 'suppressible-exception', 'too-many-statements-in-try-clause', 'try-except-pass', 'TRY', 'typing-only-standard-library-import', 'UP']
+'src/fleasen/utils/threading.py' = ['ANN', 'non-imperative-docstring-summary', 'typing-only-standard-library-import', 'UP']
+'src/fleasen/utils/windows.py' = ['star-import']
+'conftest.py' = ['implicit-namespace-package']
+'scripts/*.py' = ['implicit-namespace-package', 'print']
+'tests/**/*.py' = ['unannotated-parameter', 'missing-return-annotation-for-public-function', 'implicit-namespace-package', 'pytest-raises-too-broad', 'assert', 'private-member-access']
+
+[tool.ruff.format]
+quote-style = 'single'
+indent-style = 'space'
+skip-magic-trailing-comma = false
+line-ending = 'auto'
+
+[tool.ruff.lint.isort]
+split-on-trailing-comma = true
+combine-as-imports = true
+
+[tool.ruff.lint.pydocstyle]
+convention = 'numpy'
+
+[tool.ruff.lint.flake8-annotations]
+allow-star-arg-any = true
+
+[tool.ruff.lint.flake8-quotes]
+inline-quotes = 'single'
