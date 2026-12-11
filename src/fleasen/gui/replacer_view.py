@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -38,6 +39,11 @@ if TYPE_CHECKING:
     from ..config import ConfigManager
 
 __all__ = ['ReplacerView']
+
+# Qt will shrink a widget below its size hint when a layout runs out of
+# room, which clips button labels rather than hiding them. Every control
+# on this page is given a floor instead, and the page scrolls.
+_CONTROL_HEIGHT: Final = 34
 
 _COL_ENABLED: Final = 0
 _COL_LABEL: Final = 1
@@ -69,18 +75,54 @@ class ReplacerView(QWidget):
         self._editing_id: str | None = None
         self._loading = False
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        viewport = scroll.viewport()
+        if viewport is not None:
+            viewport.setObjectName('ScrollViewport')
+            # Scoped to this widget by object name: an unqualified rule
+            # here would cascade onto every button and field inside the
+            # page and strip their backgrounds.
+            viewport.setStyleSheet('QWidget#ScrollViewport { background: transparent; }')
+        outer.addWidget(scroll)
+
+        body = QWidget()
+        body.setObjectName('ScrollBody')
+        body.setStyleSheet('QWidget#ScrollBody { background: transparent; }')
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 8, 0)
         layout.setSpacing(14)
+        scroll.setWidget(body)
 
         layout.addWidget(self._build_apply_card())
         layout.addWidget(self._build_profile_card())
         layout.addWidget(self._build_editor_card())
-        layout.addWidget(self._build_table_card(), 1)
+        table_card = self._build_table_card()
+        table_card.setMinimumHeight(260)
+        layout.addWidget(table_card, 1)
+        self._enforce_control_heights()
 
         self.reload()
 
     # Construction
+
+    def _enforce_control_heights(self) -> None:
+        """Stop any control on this page from shrinking its label away.
+
+        A short window used to flatten the buttons until their text was
+        cut through the middle. Qt only does that because a widget may be
+        squeezed below its size hint; a floor plus the page's scroll area
+        turns the same situation into a scrollbar instead.
+        """
+        for widget in self.findChildren((QPushButton, QLineEdit, QComboBox)):
+            if widget.minimumHeight() < _CONTROL_HEIGHT:
+                widget.setMinimumHeight(_CONTROL_HEIGHT)
 
     def _build_apply_card(self) -> QWidget:
         """Build the card that holds the session cookie and the apply button."""
@@ -98,6 +140,7 @@ class ReplacerView(QWidget):
         self._cookie_input = QLineEdit()
         self._cookie_input.setEchoMode(QLineEdit.EchoMode.Password)
         self._cookie_input.setPlaceholderText('Pegá acá tu cookie .ROBLOSECURITY')
+        self._cookie_input.setMinimumHeight(_CONTROL_HEIGHT)
         self._cookie_input.setToolTip(
             'Se guarda sólo en memoria mientras FleaSEN esté abierto: '
             'nunca se escribe en disco ni en el registro'
@@ -105,6 +148,7 @@ class ReplacerView(QWidget):
         cookie_row.addWidget(self._cookie_input, 1)
 
         use_cookie = QPushButton('Usar cookie')
+        use_cookie.setMinimumHeight(_CONTROL_HEIGHT)
         use_cookie.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         use_cookie.clicked.connect(self._on_cookie_entered)
         cookie_row.addWidget(use_cookie)
@@ -113,12 +157,14 @@ class ReplacerView(QWidget):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         self._apply_button = QPushButton('Aplicar reemplazos')
+        self._apply_button.setMinimumHeight(_CONTROL_HEIGHT)
         self._apply_button.setObjectName('Primary')
         self._apply_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._apply_button.clicked.connect(self._on_apply)
         actions.addWidget(self._apply_button)
 
         self._restore_button = QPushButton('Deshacer todo')
+        self._restore_button.setMinimumHeight(_CONTROL_HEIGHT)
         self._restore_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._restore_button.setToolTip('Devuelve cada entrada de la caché a sus bytes originales')
         self._restore_button.clicked.connect(self._on_restore)
@@ -263,10 +309,12 @@ class ReplacerView(QWidget):
         self._label_input = QLineEdit()
         self._label_input.setPlaceholderText('Nombre (opcional)')
         self._label_input.setMinimumWidth(150)
+        self._label_input.setMinimumHeight(_CONTROL_HEIGHT)
         row.addWidget(self._label_input, 2)
 
         self._target_input = QLineEdit()
         self._target_input.setPlaceholderText('ID puesta')
+        self._target_input.setMinimumHeight(_CONTROL_HEIGHT)
         self._target_input.returnPressed.connect(self._commit_rule)
         row.addWidget(self._target_input, 1)
 
@@ -276,16 +324,19 @@ class ReplacerView(QWidget):
 
         self._replacement_input = QLineEdit()
         self._replacement_input.setPlaceholderText('ID nueva')
+        self._replacement_input.setMinimumHeight(_CONTROL_HEIGHT)
         self._replacement_input.returnPressed.connect(self._commit_rule)
         row.addWidget(self._replacement_input, 1)
 
         self._commit_button = QPushButton('Añadir')
+        self._commit_button.setMinimumHeight(_CONTROL_HEIGHT)
         self._commit_button.setObjectName('Primary')
         self._commit_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._commit_button.clicked.connect(self._commit_rule)
         row.addWidget(self._commit_button)
 
         self._cancel_button = QPushButton('Cancelar')
+        self._cancel_button.setMinimumHeight(_CONTROL_HEIGHT)
         self._cancel_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._cancel_button.clicked.connect(self._clear_editor)
         self._cancel_button.setVisible(False)

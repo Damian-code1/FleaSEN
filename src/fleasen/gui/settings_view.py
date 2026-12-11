@@ -61,11 +61,16 @@ class SettingsView(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         viewport = scroll.viewport()
         if viewport is not None:
-            viewport.setStyleSheet('background: transparent;')
+            viewport.setObjectName('ScrollViewport')
+            # Scoped to this widget by object name: an unqualified rule
+            # here would cascade onto every button and field inside the
+            # page and strip their backgrounds.
+            viewport.setStyleSheet('QWidget#ScrollViewport { background: transparent; }')
         outer.addWidget(scroll)
 
         body = QWidget()
-        body.setStyleSheet('background: transparent;')
+        body.setObjectName('ScrollBody')
+        body.setStyleSheet('QWidget#ScrollBody { background: transparent; }')
         self._body = QVBoxLayout(body)
         self._body.setContentsMargins(0, 0, 8, 0)
         self._body.setSpacing(14)

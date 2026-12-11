@@ -250,6 +250,10 @@ def build_stylesheet(accent_key: str, opacity: int) -> str:
         padding: 8px 16px;
         font-weight: 500;
     }}
+    QPushButton::menu-indicator {{
+        image: none;
+        width: 0px;
+    }}
     QPushButton:hover {{
         background: rgba(255, 255, 255, 0.12);
         border: 1px solid {stroke_strong};
