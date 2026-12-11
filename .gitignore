@@ -11,6 +11,8 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+dist-nuevo/
+build-nuevo/
 downloads/
 eggs/
 .eggs/
