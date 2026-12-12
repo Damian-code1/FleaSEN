@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ..utils import STORAGE_DB, log_buffer
+from ..utils import STORAGE_DB, is_roblox_running, log_buffer
 from ..utils.paths import CONFIG_DIR, LOCAL_APPDATA
 from .roblox_api import RobloxAssetClient, looks_like_roblosecurity
 from .store import RobloxCache
@@ -87,6 +87,11 @@ class SwapService:
     def cache_available(self) -> bool:
         """Return True when this machine has a Roblox cache to work with."""
         return self._cache.exists()
+
+    @staticmethod
+    def roblox_is_open() -> bool:
+        """Return True while the Roblox client holds its own cache."""
+        return is_roblox_running()
 
     def cached_entries(self) -> int:
         """Return how many entries the Roblox cache holds, or 0."""

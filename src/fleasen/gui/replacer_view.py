@@ -398,7 +398,24 @@ class ReplacerView(QWidget):
             else 'Eso no parece una cookie .ROBLOSECURITY. Volvé a pegarla entera.',
         )
 
+    def set_roblox_running(self, running: bool) -> None:
+        """Lock the write buttons while the Roblox client is open."""
+        reason = 'Cerrá Roblox: mientras corre reescribe su propia caché'
+        for button, tip in (
+            (self._apply_button, 'Escribe los reemplazos del perfil activo en la caché'),
+            (self._restore_button, 'Devuelve cada entrada de la caché a sus bytes originales'),
+        ):
+            button.setEnabled(not running)
+            button.setToolTip(reason if running else tip)
+
     def _on_apply(self) -> None:
+        if self._swaps.roblox_is_open():
+            self._set_status(
+                'bad',
+                'Roblox está abierto. El cliente reescribe su caché mientras corre, así que '
+                'el cambio se perdería: cerralo, aplicá, y recién ahí abrilo.',
+            )
+            return
         if not self._swaps.has_cookie:
             self._set_status('bad', 'Pegá tu cookie primero: sin sesión Roblox responde 401.')
             return
@@ -429,6 +446,8 @@ class ReplacerView(QWidget):
         lines = [
             f'{applied} aplicados · {not_cached} esperando una primera carga · {failed} fallidos'
         ]
+        if applied and not failed:
+            lines.append('Abrí Roblox ahora. No vuelvas a aplicar con el juego abierto.')
         lines.extend(
             f'{outcome.target_id} → {outcome.replacement_id}: {outcome.detail}'
             for outcome in outcomes
@@ -443,6 +462,9 @@ class ReplacerView(QWidget):
         self._set_status('bad', message)
 
     def _on_restore(self) -> None:
+        if self._swaps.roblox_is_open():
+            self._set_status('bad', 'Cerrá Roblox antes de deshacer: tiene la caché abierta.')
+            return
         restored = self._swaps.restore()
         self._set_status(
             'on' if restored else 'off',

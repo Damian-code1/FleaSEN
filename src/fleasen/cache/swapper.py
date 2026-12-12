@@ -11,6 +11,16 @@ Step 2 is why nothing has to be reverse engineered: the entry is found by
 what it already contains. The cost is that the item has to have been
 downloaded at least once, so an id that was never loaded in game reports
 ``not_cached`` instead of being swapped.
+
+Roblox has to be closed for any of it. A running client keeps its own
+copy of the entries it has read and writes them back as it goes, so a
+swap applied underneath it is overwritten within the session - which
+looks, in game, like the item half loading or not changing at all. The
+SQLite lock does not catch this on its own: the client leaves the
+database unlocked between its own writes, so the write succeeds and is
+then undone. Every run therefore refuses outright while the client is
+open, and every entry written is read back before it is reported as
+applied.
 """
 
 from __future__ import annotations
@@ -20,7 +30,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from ..utils import log_buffer
+from ..utils import is_roblox_running, log_buffer
 from .activity import swap_activity
 from .roblox_api import AssetResolutionError
 from .store import CacheLockedError
@@ -130,25 +140,24 @@ class CacheSwapper:
         if not wanted:
             return SwapResult(outcomes=(), elapsed=0.0)
 
+        if is_roblox_running():
+            detail = (
+                'Roblox is open. The client rewrites its own cache as it runs, '
+                'so close Roblox first and apply again.'
+            )
+            log_buffer.log('Swap', 'Refused: Roblox is open')
+            return SwapResult(
+                outcomes=[self._refused(rule, detail) for rule in wanted],
+                elapsed=time.monotonic() - started,
+            )
+
         try:
             self._cache.open(writable=True)
         except CacheLockedError as exc:
             detail = f'{exc}. Close Roblox and apply again.'
             log_buffer.log('Swap', detail)
             return SwapResult(
-                outcomes=[
-                    self._record(
-                        SwapOutcome(
-                            rule_id=rule.rule_id,
-                            label=rule.label,
-                            target_id=rule.target_id,
-                            replacement_id=rule.replacement_id,
-                            status=SwapStatus.FAILED,
-                            detail=detail,
-                        )
-                    )
-                    for rule in wanted
-                ],
+                outcomes=[self._refused(rule, detail) for rule in wanted],
                 elapsed=time.monotonic() - started,
             )
 
@@ -165,6 +174,19 @@ class CacheSwapper:
             f'{result.failed} failed in {elapsed:.1f}s',
         )
         return result
+
+    def _refused(self, rule: ReplacementRule, detail: str) -> SwapOutcome:
+        """Report *rule* as failed before any work was done on it."""
+        return self._record(
+            SwapOutcome(
+                rule_id=rule.rule_id,
+                label=rule.label,
+                target_id=rule.target_id,
+                replacement_id=rule.replacement_id,
+                status=SwapStatus.FAILED,
+                detail=detail,
+            )
+        )
 
     def _record(self, outcome: SwapOutcome) -> SwapOutcome:
         """Report *outcome* to the activity page and return it unchanged."""
@@ -227,6 +249,21 @@ class CacheSwapper:
             log_buffer.log('Swap', f'{rule.target_id}: write failed: {exc}')
             return outcome(SwapStatus.FAILED, f'could not write the cache entry: {exc}')
 
+        written_slot = self._cache.read_slot(
+            target_slot.key, size=written, category=target_slot.category
+        )
+        if written_slot is None or written_slot.entry.body != replacement_body:
+            held = 0 if written_slot is None else len(written_slot.entry.body)
+            log_buffer.log(
+                'Swap',
+                f'{rule.target_id}: entry {target_slot.key_hex} did not keep the new bytes '
+                f'({held} bytes found, {len(replacement_body)} expected)',
+            )
+            return outcome(
+                SwapStatus.FAILED,
+                'the cache did not keep the new bytes; close Roblox and apply again',
+            )
+
         log_buffer.log(
             'Swap',
             f'{rule.target_id} -> {rule.replacement_id} written into cache entry '
@@ -242,6 +279,9 @@ class CacheSwapper:
         from .entry import EntryFormatError, parse_entry
 
         if not self._backup_dir.exists():
+            return 0
+        if is_roblox_running():
+            log_buffer.log('Swap', 'Restore refused: Roblox is open')
             return 0
         self._cache.open(writable=True)
         restored = 0

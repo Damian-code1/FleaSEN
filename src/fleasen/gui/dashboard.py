@@ -303,6 +303,7 @@ class Dashboard(GlassWindow):
         roblox = is_roblox_running()
         applied = self._activity.applied_count
         failed = self._activity.failed_count
+        self.replacer_view.set_roblox_running(roblox)
 
         if roblox:
             self._status.set_state('busy', 'Roblox abierto')

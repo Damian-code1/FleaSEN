@@ -10,11 +10,16 @@ import pytest
 
 from fleasen.cache import (
     CacheEntry,
+    CacheSlot,
     EntryFormatError,
     RobloxCache,
     parse_entry,
 )
+from fleasen.cache.activity import SwapActivity
 from fleasen.cache.entry import ENTRY_MAGIC
+from fleasen.cache.roblox_api import AssetLocation
+from fleasen.cache.swapper import CacheSwapper
+from fleasen.config import ReplacementRule
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -187,3 +192,100 @@ def test_a_backup_is_written_once_and_holds_the_original(tmp_path: Path) -> None
 
     assert first == second
     assert parse_entry(first.read_bytes()).body == b'before'
+
+
+# The client has to be closed
+
+
+class _StubClient:
+    """Serves fixed bodies in place of Roblox."""
+
+    def __init__(self, bodies: dict[int, bytes]) -> None:
+        self._bodies = bodies
+
+    def resolve(self, asset_id: int) -> AssetLocation:
+        return AssetLocation(asset_id=asset_id, url=f'stub://{asset_id}', asset_type_id=0)
+
+    def download(self, location: AssetLocation) -> bytes:
+        return self._bodies[location.asset_id]
+
+
+def _rule(target: int, replacement: int) -> ReplacementRule:
+    return ReplacementRule('r1', 'prueba', target, replacement)
+
+
+def _swapper(tmp_path: Path, cache: RobloxCache, bodies: dict[int, bytes]) -> CacheSwapper:
+    return CacheSwapper(
+        _StubClient(bodies),  # type: ignore[arg-type]
+        cache,
+        tmp_path / 'backups',
+        SwapActivity(),
+    )
+
+
+def test_a_run_is_refused_while_roblox_is_open(tmp_path: Path, monkeypatch) -> None:
+    from fleasen.cache import swapper as swapper_module
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('55' * 16)
+    _insert(cache, key, _entry(b'original bytes'), inline=True)
+    monkeypatch.setattr(swapper_module, 'is_roblox_running', lambda: True)
+
+    swapper = _swapper(tmp_path, cache, {1: b'original bytes', 2: b'new bytes'})
+    result = swapper.apply([_rule(1, 2)])
+
+    assert result.applied == 0
+    assert result.failed == 1
+    assert 'Roblox is open' in result.outcomes[0].detail
+    # The entry was left exactly as it was.
+    cache.open()
+    assert cache.find_by_body(b'original bytes') is not None
+    cache.close()
+
+
+def test_a_run_writes_once_the_client_is_closed(tmp_path: Path, monkeypatch) -> None:
+    from fleasen.cache import swapper as swapper_module
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('66' * 16)
+    _insert(cache, key, _entry(b'original bytes'), inline=True)
+    monkeypatch.setattr(swapper_module, 'is_roblox_running', lambda: False)
+
+    swapper = _swapper(tmp_path, cache, {1: b'original bytes', 2: b'new bytes'})
+    result = swapper.apply([_rule(1, 2)])
+    cache.close()
+
+    assert result.applied == 1
+    assert result.failed == 0
+    cache.open()
+    assert cache.find_by_body(b'new bytes') is not None
+    cache.close()
+
+
+def test_a_write_that_does_not_stick_is_reported_as_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleasen.cache import swapper as swapper_module
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('77' * 16)
+    _insert(cache, key, _entry(b'original bytes'), inline=True)
+    monkeypatch.setattr(swapper_module, 'is_roblox_running', lambda: False)
+
+    original_write = cache.write_body
+
+    def undo_after_write(slot: CacheSlot, body: bytes) -> int:
+        written = original_write(slot, body)
+        # Roblox puts its own copy back, as a running client does.
+        original_write(slot, b'original bytes')
+        return written
+
+    monkeypatch.setattr(cache, 'write_body', undo_after_write)
+
+    swapper = _swapper(tmp_path, cache, {1: b'original bytes', 2: b'new bytes'})
+    result = swapper.apply([_rule(1, 2)])
+    cache.close()
+
+    assert result.applied == 0
+    assert result.failed == 1
+    assert 'did not keep the new bytes' in result.outcomes[0].detail
