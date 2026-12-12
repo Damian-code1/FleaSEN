@@ -31,6 +31,7 @@ SETTINGS_VERSION: Final = 3
 DEFAULT_SETTINGS: Final[dict[str, Any]] = {
     # Roblox
     'close_roblox_on_exit': True,
+    'protect_entries': True,
     # Shell
     'open_dashboard_on_launch': True,
     'close_to_tray': True,
@@ -228,6 +229,14 @@ class ConfigManager:
     @close_roblox_on_exit.setter
     def close_roblox_on_exit(self, value: bool) -> None:
         self._set('close_roblox_on_exit', bool(value))
+
+    @property
+    def protect_entries(self) -> bool:
+        return bool(self._get('protect_entries'))
+
+    @protect_entries.setter
+    def protect_entries(self, value: bool) -> None:
+        self._set('protect_entries', bool(value))
 
     @property
     def open_dashboard_on_launch(self) -> bool:

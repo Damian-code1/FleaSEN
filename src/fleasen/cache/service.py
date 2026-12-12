@@ -13,7 +13,8 @@ from ..utils import STORAGE_DB, is_roblox_running, log_buffer
 from ..utils.paths import CONFIG_DIR, LOCAL_APPDATA
 from .roblox_api import RobloxAssetClient, looks_like_roblosecurity
 from .store import RobloxCache
-from .swapper import CacheSwapper
+from .swapper import CacheSwapper, SwapStatus
+from .watch import EntryWatcher
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -53,6 +54,7 @@ class SwapService:
         self._config = config
         self._client = RobloxAssetClient()
         self._cache = local_cache()
+        self._watcher = EntryWatcher(local_cache)
 
     # Session cookie
 
@@ -100,17 +102,43 @@ class SwapService:
     # Work
 
     def apply_active_profile(self, *, progress: Callable[[str], None] | None = None) -> SwapResult:
-        """Apply every enabled rule of the active profile."""
+        """Apply every enabled rule of the active profile, then watch them."""
         rules = self._config.get_rules(self._config.active_profile)
-        swapper = CacheSwapper(self._client, self._cache, self.backup_dir)
+        swapper = CacheSwapper(
+            self._client,
+            self._cache,
+            self.backup_dir,
+            protect=self._config.protect_entries,
+        )
         try:
-            return swapper.apply(rules, progress=progress)
+            result = swapper.apply(rules, progress=progress)
         finally:
             swapper.forget_downloads()
             self._cache.close()
+        self._watch(result)
+        return result
+
+    def _watch(self, result: SwapResult) -> None:
+        """Follow what the client does to the entries this run wrote."""
+        written = {
+            outcome.entry_key: outcome.written_body
+            for outcome in result.outcomes
+            if outcome.status is SwapStatus.APPLIED and outcome.entry_key
+        }
+        originals = {
+            outcome.entry_key: outcome.original_body
+            for outcome in result.outcomes
+            if outcome.status is SwapStatus.APPLIED and outcome.entry_key
+        }
+        self._watcher.start(written, originals)
+
+    def stop_watching(self) -> None:
+        """Stop following the written entries."""
+        self._watcher.stop()
 
     def restore(self) -> int:
         """Undo every swap this machine still has a backup for."""
+        self._watcher.stop()
         swapper = CacheSwapper(self._client, self._cache, self.backup_dir)
         try:
             return swapper.restore_all()

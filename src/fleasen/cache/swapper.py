@@ -25,6 +25,7 @@ applied.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
     from ..config import ReplacementRule
     from .activity import SwapActivity
     from .roblox_api import RobloxAssetClient
-    from .store import RobloxCache
+    from .store import CacheSlot, RobloxCache
 
 __all__ = ['CacheSwapper', 'SwapOutcome', 'SwapResult', 'SwapStatus']
 
@@ -66,6 +67,9 @@ class SwapOutcome:
     replacement_id: int
     status: SwapStatus
     detail: str
+    entry_key: bytes = b''
+    written_body: bytes = b''
+    original_body: bytes = b''
 
     @property
     def ok(self) -> bool:
@@ -105,11 +109,14 @@ class CacheSwapper:
         cache: RobloxCache,
         backup_dir: Path,
         activity: SwapActivity | None = None,
+        *,
+        protect: bool = True,
     ) -> None:
         self._client = client
         self._cache = cache
         self._backup_dir = backup_dir
         self._activity = activity if activity is not None else swap_activity
+        self._protect = protect
         self._bodies: dict[int, bytes] = {}
 
     def _body_of(self, asset_id: int) -> bytes:
@@ -175,6 +182,29 @@ class CacheSwapper:
         )
         return result
 
+    def _shield(self, slot: CacheSlot) -> str:
+        """Put the written entry out of the client's reach, if it can be.
+
+        A row in the database can be rewritten by anyone who can open it.
+        A file cannot be written while Windows holds it read-only, and
+        Roblox already keeps most of its entries as files, so a written
+        entry is moved to one and locked. Whether the client works around
+        that is what the watcher is there to find out.
+        """
+        if not self._protect:
+            return ''
+        try:
+            moved = self._cache.move_to_file(slot)
+        except (OSError, sqlite3.Error) as exc:
+            log_buffer.log(
+                'Swap', f'{slot.key_hex[:12]}: could not move the entry to a file: {exc}'
+            )
+            return ''
+        path = moved.path
+        if path is None:
+            return ''
+        return ' and locked read-only' if self._cache.set_read_only(path) else ''
+
     def _refused(self, rule: ReplacementRule, detail: str) -> SwapOutcome:
         """Report *rule* as failed before any work was done on it."""
         return self._record(
@@ -201,7 +231,14 @@ class CacheSwapper:
         return outcome
 
     def _apply_one(self, rule: ReplacementRule) -> SwapOutcome:
-        def outcome(status: SwapStatus, detail: str) -> SwapOutcome:
+        def outcome(
+            status: SwapStatus,
+            detail: str,
+            *,
+            key: bytes = b'',
+            written: bytes = b'',
+            original: bytes = b'',
+        ) -> SwapOutcome:
             return self._record(
                 SwapOutcome(
                     rule_id=rule.rule_id,
@@ -210,6 +247,9 @@ class CacheSwapper:
                     replacement_id=rule.replacement_id,
                     status=status,
                     detail=detail,
+                    entry_key=key,
+                    written_body=written,
+                    original_body=original,
                 )
             )
 
@@ -264,14 +304,18 @@ class CacheSwapper:
                 'the cache did not keep the new bytes; close Roblox and apply again',
             )
 
+        shielded = self._shield(written_slot)
         log_buffer.log(
             'Swap',
             f'{rule.target_id} -> {rule.replacement_id} written into cache entry '
-            f'{target_slot.key_hex} ({written} bytes)',
+            f'{target_slot.key_hex} ({written} bytes){shielded}',
         )
         return outcome(
             SwapStatus.APPLIED,
             f'{len(replacement_body)} bytes written into entry {target_slot.key_hex[:12]}',
+            key=target_slot.key,
+            written=replacement_body,
+            original=target_body,
         )
 
     def restore_all(self) -> int:
@@ -292,6 +336,7 @@ class CacheSwapper:
             except OSError, EntryFormatError:
                 continue
             key = bytes.fromhex(backup.stem)
+            self._cache.set_writable(self._cache.path_for(key))
             slot = self._cache.read_slot(key, size=len(raw), category=0)
             if slot is None:
                 continue

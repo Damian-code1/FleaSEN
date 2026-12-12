@@ -15,8 +15,11 @@ disk rather than a guess about Roblox's internals.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import shutil
 import sqlite3
+import stat
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Self
 
@@ -195,6 +198,45 @@ class RobloxCache:
             target.write_bytes(slot.entry.to_bytes())
         return target
 
+    def move_to_file(self, slot: CacheSlot) -> CacheSlot:
+        """Store an inline entry as a file instead, and return the new slot.
+
+        Roblox keeps its larger entries as files already and reads both
+        shapes, so this only moves where the bytes live. A file can be
+        made read-only; a row in the database cannot.
+        """
+        if not slot.inline:
+            return slot
+        raw = slot.entry.to_bytes()
+        path = self.path_for(slot.key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.set_writable(path)
+        path.write_bytes(raw)
+        connection = self.connection
+        connection.execute(
+            'update files set content = NULL, size = ? where id = ?', (len(raw), slot.key)
+        )
+        connection.commit()
+        return CacheSlot(
+            key=slot.key, entry=slot.entry, inline=False, path=path, category=slot.category
+        )
+
+    @staticmethod
+    def set_writable(path: Path) -> None:
+        """Clear the read-only flag, so the entry can be rewritten."""
+        with contextlib.suppress(OSError):
+            if path.exists():
+                path.chmod(stat.S_IWRITE | stat.S_IREAD)
+
+    @staticmethod
+    def set_read_only(path: Path) -> bool:
+        """Mark the entry read-only and report whether Windows took it."""
+        try:
+            path.chmod(stat.S_IREAD)
+        except OSError:
+            return False
+        return not os.access(path, os.W_OK)
+
     def write_body(self, slot: CacheSlot, body: bytes) -> int:
         """Replace the body of *slot* and return the new entry size."""
         rewritten = slot.entry.with_body(body)
@@ -208,6 +250,7 @@ class RobloxCache:
         else:
             path = slot.path or self.path_for(slot.key)
             path.parent.mkdir(parents=True, exist_ok=True)
+            self.set_writable(path)
             temporary = path.with_suffix('.fleasen-tmp')
             temporary.write_bytes(raw)
             shutil.move(str(temporary), str(path))

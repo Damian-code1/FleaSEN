@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import struct
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -52,6 +54,11 @@ def _make_cache(tmp_path: Path) -> RobloxCache:
     connection.commit()
     connection.close()
     return RobloxCache(db_path, store_dir)
+
+
+def _reopen(cache: RobloxCache) -> RobloxCache:
+    """Return a second handle to the same cache, as the watcher opens one."""
+    return RobloxCache(cache.db_path, cache.store_dir)
 
 
 def _insert(cache: RobloxCache, key: bytes, entry: CacheEntry, *, inline: bool) -> None:
@@ -289,3 +296,115 @@ def test_a_write_that_does_not_stick_is_reported_as_failed(
     assert result.applied == 0
     assert result.failed == 1
     assert 'did not keep the new bytes' in result.outcomes[0].detail
+
+
+# Keeping a written entry
+
+
+def test_a_written_entry_becomes_a_read_only_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleasen.cache import swapper as swapper_module
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('88' * 16)
+    _insert(cache, key, _entry(b'original bytes'), inline=True)
+    monkeypatch.setattr(swapper_module, 'is_roblox_running', lambda: False)
+
+    swapper = _swapper(tmp_path, cache, {1: b'original bytes', 2: b'new bytes'})
+    result = swapper.apply([_rule(1, 2)])
+    cache.close()
+
+    assert result.applied == 1
+    path = cache.path_for(key)
+    assert path.exists()
+    assert parse_entry(path.read_bytes()).body == b'new bytes'
+    assert not os.access(path, os.W_OK)
+
+    cache.open()
+    row = cache.connection.execute('select content from files where id = ?', (key,)).fetchone()
+    cache.close()
+    assert row[0] is None, 'the row should point at the file now'
+
+
+def test_an_applied_outcome_carries_the_entry_it_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleasen.cache import swapper as swapper_module
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('99' * 16)
+    _insert(cache, key, _entry(b'original bytes'), inline=True)
+    monkeypatch.setattr(swapper_module, 'is_roblox_running', lambda: False)
+
+    result = _swapper(tmp_path, cache, {1: b'original bytes', 2: b'new bytes'}).apply([_rule(1, 2)])
+    cache.close()
+
+    outcome = result.outcomes[0]
+    assert outcome.entry_key == key
+    assert outcome.written_body == b'new bytes'
+    assert outcome.original_body == b'original bytes'
+
+
+def test_a_protected_entry_can_still_be_undone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fleasen.cache import swapper as swapper_module
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('aa' * 16)
+    _insert(cache, key, _entry(b'original bytes'), inline=True)
+    monkeypatch.setattr(swapper_module, 'is_roblox_running', lambda: False)
+
+    swapper = _swapper(tmp_path, cache, {1: b'original bytes', 2: b'new bytes'})
+    swapper.apply([_rule(1, 2)])
+    cache.close()
+
+    assert swapper.restore_all() == 1
+    cache.close()
+    assert parse_entry(cache.path_for(key).read_bytes()).body == b'original bytes'
+
+
+def test_the_watcher_reports_an_entry_that_was_put_back(tmp_path: Path) -> None:
+    from fleasen.cache.watch import EntryWatcher
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('bb' * 16)
+    _insert(cache, key, _entry(b'ours'), inline=True)
+
+    watcher = EntryWatcher(lambda: _reopen(cache), poll_seconds=0.01, max_seconds=5)
+    watcher.start({key: b'ours'}, {key: b'theirs'})
+
+    # Roblox putting its own copy back.
+    cache.open(writable=True)
+    slot = cache.find_by_body(b'ours')
+    assert slot is not None
+    cache.write_body(slot, b'theirs')
+    cache.close()
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        entries = watcher.entries
+        if entries and entries[0].lost_after is not None:
+            break
+        time.sleep(0.02)
+    watcher.stop()
+
+    entry = watcher.entries[0]
+    assert entry.lost_after is not None
+    assert entry.restored_to_original
+
+
+def test_the_watcher_leaves_an_untouched_entry_alone(tmp_path: Path) -> None:
+    from fleasen.cache.watch import EntryWatcher
+
+    cache = _make_cache(tmp_path)
+    key = bytes.fromhex('cc' * 16)
+    _insert(cache, key, _entry(b'ours'), inline=True)
+
+    watcher = EntryWatcher(lambda: _reopen(cache), poll_seconds=0.01, max_seconds=5)
+    watcher.start({key: b'ours'}, {key: b'theirs'})
+    time.sleep(0.15)
+    watcher.stop()
+
+    assert watcher.entries[0].lost_after is None

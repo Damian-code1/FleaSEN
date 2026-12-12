@@ -381,6 +381,7 @@ class Dashboard(GlassWindow):
         """Release timers and listeners before the process exits."""
         self._status_timer.stop()
         self.activity_view.shutdown()
+        self.replacer_view.shutdown()
         self._store_geometry()
 
     def closeEvent(self, a0: QCloseEvent | None) -> None:  # noqa: N802 - Qt override

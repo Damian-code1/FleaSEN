@@ -152,6 +152,14 @@ class SettingsView(QWidget):
             lambda value: self._store('close_roblox_on_exit', value)
         )
 
+        self._protect_entries = self._toggle(
+            card,
+            'Proteger las entradas escritas',
+            'Las guarda como archivo de sólo lectura para que el cliente no las pise. '
+            'Si Roblox igual las reescribe, queda en el registro',
+        )
+        self._protect_entries.toggled.connect(lambda value: self._store('protect_entries', value))
+
         card.add(
             faint(
                 'Vaciar la caché borra los reemplazos escritos: después de hacerlo hay que '
@@ -364,6 +372,7 @@ class SettingsView(QWidget):
         try:
             config = self._config
             self._close_roblox_on_exit.setChecked(config.close_roblox_on_exit)
+            self._protect_entries.setChecked(config.protect_entries)
 
             accent_index = self._accent.findData(config.accent)
             self._accent.setCurrentIndex(max(0, accent_index))

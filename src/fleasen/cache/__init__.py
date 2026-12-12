@@ -13,6 +13,7 @@ from .roblox_api import (
 from .service import SwapService
 from .store import CacheLockedError, CacheSlot, RobloxCache
 from .swapper import CacheSwapper, SwapOutcome, SwapResult, SwapStatus
+from .watch import EntryWatcher, WatchedEntry
 
 __all__ = [
     'AssetLocation',
@@ -22,6 +23,7 @@ __all__ = [
     'CacheSlot',
     'CacheSwapper',
     'EntryFormatError',
+    'EntryWatcher',
     'RobloxAssetClient',
     'RobloxCache',
     'SwapActivity',
@@ -30,6 +32,7 @@ __all__ = [
     'SwapResult',
     'SwapService',
     'SwapStatus',
+    'WatchedEntry',
     'looks_like_roblosecurity',
     'parse_entry',
     'swap_activity',

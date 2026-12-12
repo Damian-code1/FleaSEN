@@ -474,6 +474,10 @@ class ReplacerView(QWidget):
         )
         self.run_finished.emit()
 
+    def shutdown(self) -> None:
+        """Stop the background watcher before the process exits."""
+        self._swaps.stop_watching()
+
     # Profiles
 
     def reload(self) -> None:
